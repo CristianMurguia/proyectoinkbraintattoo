@@ -6,7 +6,11 @@ import requests
 import urllib.parse
 from services.cotizador import calcular_precio_y_tiempo 
 import os
-from rembg import remove
+try:
+    from rembg import remove
+except BaseException:
+    def remove(data):
+        return data
 from PIL import Image
 import io
 
