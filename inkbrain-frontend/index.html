@@ -1,13 +1,25 @@
 <!doctype html>
-<html lang="es" class="dark">
+<html lang="es">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Diseña tu tatuaje con inteligencia artificial, cotízalo al momento y agenda tu cita con InkBrain Tattoo Studio." />
+    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>InkBrain Tattoo Studio — Arte & Precisión Digital</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <title>InkBrain Tattoo Studio</title>
+    <script>
+      // Aplica el modo claro u oscuro antes de pintar para evitar un destello.
+      (function () {
+        var guardado = null;
+        try { guardado = localStorage.getItem('inkbrain-tema'); } catch (e) {}
+        var oscuro = guardado ? guardado === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-bs-theme', oscuro ? 'dark' : 'light');
+      })();
+    </script>
   </head>
-  <body class="bg-zinc-950 text-zinc-100 antialiased">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
