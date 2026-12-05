@@ -1,0 +1,57 @@
+// =============================================================
+// Colores por función (equivalentes a los "semantic colors" de Apple).
+// Los componentes usan estas variables en lugar de códigos hex sueltos.
+// =============================================================
+
+:root,
+[data-bs-theme="light"] {
+  --ink-bg: #f2f2f7;
+  --ink-surface: #ffffff;
+  --ink-surface-elevated: #ffffff;
+  --ink-fill: rgba(118, 118, 128, .12);
+  --ink-fill-strong: rgba(118, 118, 128, .2);
+  --ink-segment-selected: #ffffff;
+  --ink-separator: rgba(60, 60, 67, .18);
+  --ink-label: #1d1d1f;
+  --ink-label-2: #6e6e73;
+  --ink-label-3: #76767b;
+  --ink-accent: #ff9f0a;
+  --ink-on-accent: #000000;
+  --ink-accent-text: #a35200;
+  --ink-accent-soft: rgba(255, 159, 10, .16);
+  --ink-paper: #ffffff;
+  --ink-paper-border: rgba(0, 0, 0, .06);
+  --ink-material: rgba(242, 242, 247, .78);
+  --ink-shadow-sm: 0 1px 2px rgba(0, 0, 0, .05), 0 1px 1px rgba(0, 0, 0, .03);
+  --ink-shadow-md: 0 10px 30px rgba(0, 0, 0, .10);
+  --ink-shadow-segment: 0 3px 8px rgba(0, 0, 0, .12), 0 3px 1px rgba(0, 0, 0, .04);
+
+  --ink-radius-sm: .5rem;
+  --ink-radius-md: .75rem;
+  --ink-radius-lg: .875rem;
+  --ink-radius-xl: 1.25rem;
+
+  --ink-nav-height: 3.75rem;   // 60 px
+  --ink-tabbar-height: 3.5rem; // 56 px
+}
+
+[data-bs-theme="dark"] {
+  --ink-bg: #000000;
+  --ink-surface: #1c1c1e;
+  --ink-surface-elevated: #2c2c2e;
+  --ink-fill: rgba(118, 118, 128, .24);
+  --ink-fill-strong: rgba(118, 118, 128, .36);
+  --ink-segment-selected: #636366;
+  --ink-separator: rgba(84, 84, 88, .65);
+  --ink-label: #f5f5f7;
+  --ink-label-2: #a1a1a6;
+  --ink-label-3: #8e8e93;
+  --ink-accent-text: #ffb340;
+  --ink-accent-soft: rgba(255, 159, 10, .2);
+  --ink-paper: #f5f5f7;
+  --ink-paper-border: rgba(255, 255, 255, .08);
+  --ink-material: rgba(22, 22, 23, .78);
+  --ink-shadow-sm: none;
+  --ink-shadow-md: 0 10px 30px rgba(0, 0, 0, .5);
+  --ink-shadow-segment: 0 3px 8px rgba(0, 0, 0, .3);
+}
