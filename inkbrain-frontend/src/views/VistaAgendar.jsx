@@ -1,6 +1,6 @@
 import { Button, Card, Col, Form, Row } from 'react-bootstrap';
 import { ArrowLeft, CreditCard } from 'lucide-react';
-import { ANTICIPO_MXN, HORARIOS, TINTAS } from '../data/demo';
+import { ANTICIPO_MXN, TINTAS } from '../data/demo';
 import { formatMXN } from '../lib/format';
 import { ChipGroup, PageHeader } from '../components/ui';
 import { DesignImage } from '../components/cards';
@@ -12,8 +12,10 @@ const hoyISO = () => {
 };
 
 // Vista 2 (cliente): confirmar fecha y hora de la cita con el diseño y la cotización actuales.
-export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, quoteParams, cotizacion, artista, imagen, descripcion }) {
+export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, quoteParams, cotizacion, artista, imagen, descripcion, horarios, duracionHoras }) {
   const set = (campo, valor) => onChange({ ...bookingForm, [campo]: valor });
+  const horaLibre = horarios.some((h) => h.value === bookingForm.hora && !h.disabled);
+  const diaLleno = Boolean(bookingForm.fecha) && horarios.every((h) => h.disabled);
   const tinta = TINTAS.find((t) => t.value === quoteParams.color)?.label;
 
   return (
@@ -30,6 +32,7 @@ export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, 
             <div className="flex-grow-1 min-w-0">
               <div className="t-headline">{quoteParams.estilo} · {quoteParams.zona}</div>
               <div className="t-subhead text-label-2">{quoteParams.tamano} cm · {tinta} · con {artista.nombre}</div>
+              <div className="t-footnote text-label-2">Sesión estimada: {duracionHoras} h</div>
               {descripcion && <div className="t-footnote text-label-2 text-truncate mt-1">{descripcion}</div>}
             </div>
             <div className="text-end">
@@ -48,13 +51,18 @@ export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, 
                     required
                     min={hoyISO()}
                     value={bookingForm.fecha}
-                    onChange={(e) => set('fecha', e.target.value)}
+                    onChange={(e) => onChange({ ...bookingForm, fecha: e.target.value, hora: '' })}
                   />
                 </Form.Group>
               </Col>
               <Col md={6}>
                 <span className="form-label d-block" id="hora-label">Horario</span>
-                <ChipGroup name="hora" labelledBy="hora-label" value={bookingForm.hora} onChange={(v) => set('hora', v)} options={HORARIOS} />
+                <ChipGroup name="hora" labelledBy="hora-label" value={bookingForm.hora} onChange={(v) => set('hora', v)} options={horarios} />
+                <p className="t-footnote text-label-2 mt-2 mb-0" aria-live="polite">
+                  {!bookingForm.fecha && 'Elige una fecha para ver los horarios libres.'}
+                  {diaLleno && `${artista.nombre} no tiene horarios libres ese día. Prueba con otra fecha.`}
+                  {bookingForm.fecha && !diaLleno && `Los horarios tachados ya están ocupados en la agenda de ${artista.nombre}.`}
+                </p>
               </Col>
             </Row>
 
@@ -74,7 +82,7 @@ export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, 
                 <CreditCard size={20} className="text-accent" aria-hidden="true" />
                 <span>Anticipo para apartar: <strong className="tnum">{formatMXN(ANTICIPO_MXN)}</strong></span>
               </div>
-              <Button type="submit" variant="primary" size="lg">Confirmar cita</Button>
+              <Button type="submit" variant="primary" size="lg" disabled={!horaLibre}>Confirmar cita</Button>
             </div>
           </Form>
         </Card.Body>
