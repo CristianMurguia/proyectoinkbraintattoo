@@ -1,5 +1,5 @@
-import { Button, Container, Dropdown } from 'react-bootstrap';
-import { Briefcase, Droplet, LogOut, Moon, Sun } from 'lucide-react';
+import { Container, Dropdown } from 'react-bootstrap';
+import { Droplet, LogOut, Moon, Sun } from 'lucide-react';
 import { Avatar } from './ui';
 
 // Barra superior. En pantallas grandes muestra la navegación como control segmentado;
@@ -10,9 +10,6 @@ export default function AppNavbar({
   activeTab,
   onNavigate,
   onHome,
-  onLogin,
-  onRegister,
-  onArtistAccess,
   onLogout,
   colorMode,
   onToggleColorMode,
@@ -58,7 +55,7 @@ export default function AppNavbar({
             {colorMode === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
           </button>
 
-          {user ? (
+          {user && (
             <Dropdown align="end">
               <Dropdown.Toggle as="button" type="button" className="account-toggle" aria-label={`Cuenta de ${user.nombre}`}>
                 <Avatar nombre={user.nombre} size={32} />
@@ -70,24 +67,11 @@ export default function AppNavbar({
                   <div className="t-footnote">{esTatuador ? 'Tatuador' : 'Cliente'}{user.email ? ` · ${user.email}` : ''}</div>
                 </Dropdown.Header>
                 <Dropdown.Divider />
-                {!esTatuador && (
-                  <Dropdown.Item as="button" onClick={onArtistAccess} className="d-flex align-items-center gap-2">
-                    <Briefcase size={18} /> Entrar como tatuador
-                  </Dropdown.Item>
-                )}
                 <Dropdown.Item as="button" onClick={onLogout} className="d-flex align-items-center gap-2 text-danger-emphasis">
                   <LogOut size={18} /> Cerrar sesión
                 </Dropdown.Item>
               </Dropdown.Menu>
             </Dropdown>
-          ) : (
-            <>
-              <Button variant="link" size="sm" className="d-none d-md-inline-flex align-items-center gap-2 text-body text-decoration-none fw-medium text-nowrap" onClick={onArtistAccess}>
-                <Briefcase size={18} /> Soy tatuador
-              </Button>
-              <Button variant="fill" size="sm" className="text-nowrap" onClick={onLogin}>Iniciar sesión</Button>
-              <Button variant="primary" size="sm" className="d-none d-sm-inline-block text-nowrap" onClick={onRegister}>Crear cuenta</Button>
-            </>
           )}
         </div>
       </Container>

@@ -32,6 +32,8 @@ export function ChipGroup({ name, value, onChange, options, labelledBy }) {
       {options.map((op) => {
         const valor = typeof op === 'string' ? op : op.value;
         const texto = typeof op === 'string' ? op : op.label;
+        const disabled = typeof op === 'object' && Boolean(op.disabled);
+        const motivo = typeof op === 'object' ? op.motivo : null;
         return (
           <ToggleButton
             key={valor}
@@ -41,6 +43,9 @@ export function ChipGroup({ name, value, onChange, options, labelledBy }) {
             name={name}
             value={valor}
             checked={value === valor}
+            disabled={disabled}
+            title={motivo || undefined}
+            aria-label={motivo ? `${texto}, ${motivo.toLowerCase()}` : undefined}
             onChange={(e) => onChange(e.currentTarget.value)}
           >
             {texto}
@@ -69,6 +74,8 @@ const ESTADOS = {
   pendiente: { texto: 'Pendiente', bg: 'warning-subtle', color: 'warning-emphasis' },
   confirmada: { texto: 'Confirmada', bg: 'success-subtle', color: 'success-emphasis' },
   rechazada: { texto: 'Rechazada', bg: 'danger-subtle', color: 'danger-emphasis' },
+  reagendada: { texto: 'Reagendada', bg: 'info-subtle', color: 'info-emphasis' },
+  cancelada: { texto: 'Cancelada', bg: 'secondary-subtle', color: 'body-secondary' },
 };
 
 export function StatusBadge({ estado }) {

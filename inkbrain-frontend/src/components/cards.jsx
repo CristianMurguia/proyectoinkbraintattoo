@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Spinner } from 'react-bootstrap';
-import { Calendar, Check, Clock, ImageIcon, MapPin, Ruler, User, X } from 'lucide-react';
+import { Calendar, CalendarClock, CalendarX2, Check, Clock, ImageIcon, MapPin, Ruler, User, X } from 'lucide-react';
 import { formatFecha, formatMXN } from '../lib/format';
+import { esActiva, yaPaso } from '../lib/agenda';
 import { StatusBadge } from './ui';
 
 // Imagen de diseño sobre "papel", sin recortes. Si no hay imagen o no carga, muestra un marcador.
@@ -54,10 +55,12 @@ export function DesignPreview({ image, isReference, isGenerating }) {
   );
 }
 
-// Tarjeta de cita: el cliente ve al tatuador, el tatuador ve al cliente y puede actuar.
-export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus }) {
+// Tarjeta de cita: el cliente ve al tatuador y puede cancelar las suyas;
+// el tatuador ve al cliente y puede confirmar, rechazar o reagendar.
+export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onReschedule, onCancel }) {
   const esTatuador = mode === 'tatuador';
   const estado = String(cita.estado || '').toLowerCase();
+  const activa = esActiva(cita) && !yaPaso(cita.fecha, cita.hora);
 
   return (
     <Card className="h-100">
@@ -81,13 +84,28 @@ export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus }) {
         <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pt-3 divider-top mt-auto">
           <div className="meta-row">
             <span><Calendar size={14} aria-hidden="true" /> {formatFecha(cita.fecha)}</span>
-            {cita.hora && <span><Clock size={14} aria-hidden="true" /> {cita.hora}</span>}
+            {cita.hora && <span><Clock size={14} aria-hidden="true" /> {cita.hora}{cita.duracion_horas ? ` · ${cita.duracion_horas} h` : ''}</span>}
           </div>
           <span className="t-headline tnum">{formatMXN(cita.cotizacion)}</span>
         </div>
 
-        {esTatuador && (
-          <div className="d-flex gap-2">
+        {cita.motivo_reagenda && (
+          <p className="t-footnote text-label-2 mb-0">Motivo del cambio: {cita.motivo_reagenda}</p>
+        )}
+
+        {!esTatuador && onCancel && activa && (
+          <Button
+            variant="tinted-danger"
+            size="sm"
+            className="d-inline-flex align-items-center justify-content-center gap-1"
+            onClick={() => onCancel(cita)}
+          >
+            <CalendarX2 size={16} aria-hidden="true" /> Cancelar cita
+          </Button>
+        )}
+
+        {esTatuador && activa && (
+          <div className="d-flex flex-wrap gap-2">
             <Button
               variant="tinted-success"
               size="sm"
@@ -105,6 +123,14 @@ export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus }) {
               onClick={() => onUpdateStatus(cita.id, 'Rechazada')}
             >
               <X size={16} aria-hidden="true" /> Rechazar
+            </Button>
+            <Button
+              variant="tinted"
+              size="sm"
+              className="flex-fill d-inline-flex align-items-center justify-content-center gap-1"
+              onClick={() => onReschedule(cita)}
+            >
+              <CalendarClock size={16} aria-hidden="true" /> Reagendar
             </Button>
           </div>
         )}

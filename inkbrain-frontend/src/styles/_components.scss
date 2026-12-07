@@ -354,6 +354,12 @@ h1, h2, h3, .h1, .h2, .h3 { letter-spacing: -.022em; }
 
 .btn-check:checked + .btn-chip { font-weight: 600; }
 
+// Horario ocupado o pasado: tachado para que no dependa solo del color
+.btn-check:disabled + .btn-chip {
+  opacity: .45;
+  text-decoration: line-through;
+}
+
 .btn-check:focus-visible + .btn-segment,
 .btn-check:focus-visible + .btn-chip {
   outline: 0;
@@ -634,4 +640,32 @@ h1, h2, h3, .h1, .h2, .h3 { letter-spacing: -.022em; }
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+// =============================================================
+// Pantalla de acceso (antes de iniciar sesión)
+// =============================================================
+.acceso {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  padding: 2rem 1rem;
+}
+
+.acceso-marca {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+
+  .brand-mark { width: 2.5rem; height: 2.5rem; border-radius: .75rem; }
+  .brand-name { font-size: 1.5rem; }
+}
+
+.acceso-tarjeta {
+  width: 100%;
+  max-width: 28rem;
 }

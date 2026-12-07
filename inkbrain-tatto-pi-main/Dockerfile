@@ -1,5 +1,5 @@
 # Usamos una versión ligera de Python
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 # Evita que Python escriba archivos .pyc en el contenedor
 ENV PYTHONDONTWRITEBYTECODE 1

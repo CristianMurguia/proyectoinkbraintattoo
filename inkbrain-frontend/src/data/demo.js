@@ -47,6 +47,7 @@ export const INITIAL_APPOINTMENTS = [
     descripcion: 'Serpiente envolviendo una daga con flores de crisantemo',
     cotizacion: 3450,
     anticipo: 500,
+    duracion_horas: 3,
     imagen_diseno: 'https://images.unsplash.com/photo-1590246814883-57c511e76523?auto=format&fit=crop&w=600&q=80',
     estado: 'Pendiente',
   },
