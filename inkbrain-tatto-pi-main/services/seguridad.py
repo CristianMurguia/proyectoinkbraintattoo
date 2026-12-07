@@ -1,7 +1,6 @@
 # services/seguridad.py
 # Contraseñas (bcrypt), sesiones (JWT) y dependencias para proteger endpoints.
 import hashlib
-import hmac
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -78,20 +77,22 @@ def hashear_contrasena(contrasena: str) -> str:
     return bcrypt.hashpw(contrasena.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def verificar_contrasena(contrasena: str, guardada: str | None) -> tuple[bool, bool]:
-    """
-    Devuelve (es_correcta, hay_que_rehashear). Las cuentas creadas antes de este cambio guardaron
-    la contraseña en texto plano: se aceptan una vez y se convierten a bcrypt en ese mismo login.
-    """
-    if not guardada:
-        return False, False
-    if guardada.startswith(("$2a$", "$2b$", "$2y$")):
-        try:
-            return bcrypt.checkpw(contrasena.encode("utf-8"), guardada.encode("utf-8")), False
-        except ValueError:
-            return False, False
-    correcta = hmac.compare_digest(contrasena.encode("utf-8"), guardada.encode("utf-8"))
-    return correcta, correcta
+# Hash de relleno: cuando el correo no existe también se ejecuta bcrypt, para que el tiempo de
+# respuesta no revele qué correos tienen cuenta.
+_HASH_DE_RELLENO = bcrypt.hashpw(b"inkbrain", bcrypt.gensalt()).decode("utf-8")
+
+
+def verificar_contrasena(contrasena: str, guardada: str | None) -> bool:
+    """Compara contra el hash bcrypt guardado. Cualquier otro formato se rechaza."""
+    if not guardada or not guardada.startswith(("$2a$", "$2b$", "$2y$")):
+        guardada = _HASH_DE_RELLENO
+        valida = False
+    else:
+        valida = True
+    try:
+        return bcrypt.checkpw(contrasena.encode("utf-8"), guardada.encode("utf-8")) and valida
+    except ValueError:
+        return False
 
 
 def nuevo_token_verificacion() -> tuple[str, str]:
