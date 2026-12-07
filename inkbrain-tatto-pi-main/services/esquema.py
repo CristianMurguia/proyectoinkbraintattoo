@@ -109,6 +109,8 @@ MIGRACIONES = [
     # Búsqueda de choques en la agenda del tatuador
     "CREATE INDEX IF NOT EXISTS citas_agenda_tatuador ON citas (tatuador_id, fecha_cita);",
     "CREATE INDEX IF NOT EXISTS citas_cliente ON citas (cliente_id);",
+    # Huella SHA-256 de la imagen del diseño, para comprobar que no cambió
+    "ALTER TABLE citas ADD COLUMN IF NOT EXISTS imagen_sha256 TEXT;",
 ]
 
 

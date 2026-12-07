@@ -15,6 +15,10 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      # Clave del cifrado AES-256-GCM de los datos de las citas. Render la genera una sola vez.
+      # NO cambiarla ni borrarla: sin ella los datos cifrados no se pueden leer. Guarda una copia.
+      - key: CLAVE_CIFRADO
+        generateValue: true
       - key: ZONA_HORARIA
         value: America/Mexico_City
       # URL del frontend en Render, p. ej. https://inkbrain-frontend.onrender.com (sin "/" al final)

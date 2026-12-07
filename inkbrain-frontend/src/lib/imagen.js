@@ -41,6 +41,14 @@ export async function imagenParaGuardar(src) {
   return null;
 }
 
+// Huella SHA-256 (hex) de la imagen tal como se envía: la API la compara para detectar si llegó dañada
+// y la guarda para comprobar después que no cambió. Solo para imágenes en data: (las URL las copia el servidor).
+export async function huellaSHA256(texto) {
+  if (!texto?.startsWith('data:') || !globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 const EXTENSIONES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 
 function dataUrlABlob(dataUrl) {
