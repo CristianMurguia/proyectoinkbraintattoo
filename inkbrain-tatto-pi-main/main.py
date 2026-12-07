@@ -14,6 +14,12 @@ from services.seguridad import usuario_actual
 @asynccontextmanager
 async def al_iniciar(app):
     aplicar_migraciones()
+    try:
+        cifradas = citas.cifrar_citas_existentes()
+        if cifradas:
+            print(f"Se cifraron los datos de {cifradas} citas guardadas antes del cifrado.", flush=True)
+    except Exception as e:
+        print(f"AVISO: no se cifraron las citas existentes ({e}).", flush=True)
     yield
 
 

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
+from services.cifrado import DatoAlterado, cifrar, descifrar, huella
 from services.cotizador import COLORES, ESTILOS, TARIFA_BASE_POR_DEFECTO, cotizar_cita, duracion_cita_horas
 from services.imagenes import copiar_imagen_ia, es_url_permitida
 from services.seguridad import a_hora_estudio, ahora_estudio, requiere_rol, usuario_actual
@@ -40,6 +41,8 @@ class PeticionAgendarCita(BaseModel):
     descripcion: str | None = Field(default=None, max_length=500)
     notas_adicionales: str | None = Field(default=None, max_length=1000)
     imagen_diseno: str | None = None
+    # SHA-256 que calculó el navegador: si no coincide, la imagen se dañó en el camino
+    imagen_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     diseno_id: str | None = None
 
     @field_validator("estilo")
@@ -161,13 +164,34 @@ SELECT_CITA = """
     SELECT c.id, c.cliente_id, cl.nombre AS cliente, c.tatuador_id, t.nombre AS artista,
            c.fecha_cita, c.horas_duracion, c.precio_pactado, c.estado,
            c.estilo, c.zona_cuerpo, c.tamano_cm, c.color, c.descripcion, c.imagen_diseno,
-           c.notas_adicionales, c.motivo_reagenda,
+           c.notas_adicionales, c.motivo_reagenda, c.imagen_sha256,
            d.prompt_utilizado, d.s3_url_imagen
     FROM citas c
     LEFT JOIN usuarios cl ON cl.id = c.cliente_id
     LEFT JOIN usuarios t ON t.id = c.tatuador_id
     LEFT JOIN disenos_ia d ON d.id = c.diseno_id
 """
+
+
+# Datos de la cita que se guardan cifrados (AES-256-GCM). El contexto incluye el id de la cita:
+# un valor cifrado solo se descifra en su propia columna y su propia cita.
+CAMPOS_CIFRADOS = ("descripcion", "imagen_diseno", "notas_adicionales", "motivo_reagenda")
+
+
+def _contexto(campo: str, cita_id) -> str:
+    return f"citas.{campo}:{cita_id}"
+
+
+def _descifrar_campos(fila: dict) -> tuple[dict, bool]:
+    """Los campos sensibles en claro, y si todos se pudieron leer sin alteraciones."""
+    datos, integros = {}, True
+    for campo in CAMPOS_CIFRADOS:
+        try:
+            datos[campo] = descifrar(fila[campo], _contexto(campo, fila["id"]))
+        except DatoAlterado:
+            print(f"[INTEGRIDAD] La cita {fila['id']} tiene el campo '{campo}' alterado.", flush=True)
+            datos[campo], integros = None, False
+    return datos, integros
 
 
 def _numero(valor):
@@ -178,6 +202,11 @@ def _cita(fila: dict) -> dict:
     """Cita con los mismos nombres de campo que usa el frontend."""
     fecha = a_hora_estudio(fila["fecha_cita"])
     imagen_ia = fila["s3_url_imagen"] if str(fila["s3_url_imagen"] or "").startswith("http") else None
+    datos, integros = _descifrar_campos(fila)
+    # La huella SHA-256 se calculó al guardar la imagen: si ya no coincide, la imagen cambió.
+    imagen_integra = not (fila["imagen_sha256"] and huella(datos["imagen_diseno"]) != fila["imagen_sha256"])
+    if not imagen_integra:
+        print(f"[INTEGRIDAD] La imagen de la cita {fila['id']} no coincide con su huella SHA-256.", flush=True)
     return {
         "id": str(fila["id"]),
         "cliente_id": str(fila["cliente_id"]),
@@ -193,10 +222,12 @@ def _cita(fila: dict) -> dict:
         "zona_cuerpo": fila["zona_cuerpo"],
         "tamano_cm": _numero(fila["tamano_cm"]),
         "color": fila["color"],
-        "descripcion": fila["descripcion"] or fila["prompt_utilizado"],
-        "imagen_diseno": fila["imagen_diseno"] or imagen_ia,
-        "notas": fila["notas_adicionales"],
-        "motivo_reagenda": fila["motivo_reagenda"],
+        "descripcion": datos["descripcion"] or fila["prompt_utilizado"],
+        "imagen_diseno": (datos["imagen_diseno"] if imagen_integra else None) or imagen_ia,
+        "imagen_sha256": fila["imagen_sha256"] if imagen_integra else None,
+        "notas": datos["notas_adicionales"],
+        "motivo_reagenda": datos["motivo_reagenda"],
+        "datos_integros": integros and imagen_integra,
     }
 
 
@@ -232,6 +263,8 @@ def agendar_cita(pedido: PeticionAgendarCita, cliente: dict = Depends(requiere_r
     diseno_id = _id_valido(pedido.diseno_id, "El diseño no existe.") if pedido.diseno_id else None
     horas = duracion_cita_horas(pedido.tamano_cm)
     imagen = pedido.imagen_diseno
+    if imagen and imagen.startswith("data:") and pedido.imagen_sha256 and huella(imagen) != pedido.imagen_sha256:
+        raise HTTPException(status_code=422, detail="La imagen del diseño llegó dañada. Vuelve a intentarlo.")
     if imagen and not imagen.startswith("data:"):
         # Se descarga antes de abrir la transacción para no bloquear la agenda mientras tanto.
         # Si falla, se guarda la URL: el tatuador aún puede verla mientras el generador la sirva.
@@ -265,16 +298,21 @@ def agendar_cita(pedido: PeticionAgendarCita, cliente: dict = Depends(requiere_r
             raise _error_choque(choque)
 
         precio = cotizar_cita(pedido.estilo, pedido.tamano_cm, pedido.color, tatuador["tarifa_base"])
+        cita_id = str(uuid.uuid4())
         cursor.execute(
             """
-            INSERT INTO citas (cliente_id, tatuador_id, diseno_id, fecha_cita, precio_pactado, horas_duracion, estado,
-                               estilo, zona_cuerpo, tamano_cm, color, descripcion, imagen_diseno, notas_adicionales)
-            VALUES (%s, %s, %s, %s, %s, %s, 'pendiente', %s, %s, %s, %s, %s, %s, %s) RETURNING id;
+            INSERT INTO citas (id, cliente_id, tatuador_id, diseno_id, fecha_cita, precio_pactado, horas_duracion, estado,
+                               estilo, zona_cuerpo, tamano_cm, color, descripcion, imagen_diseno, imagen_sha256,
+                               notas_adicionales)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'pendiente', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id;
             """,
             (
-                cliente["id"], tatuador_id, diseno_id, fecha_validada, precio, horas,
+                cita_id, cliente["id"], tatuador_id, diseno_id, fecha_validada, precio, horas,
                 pedido.estilo, pedido.zona_cuerpo.strip(), pedido.tamano_cm, pedido.color,
-                pedido.descripcion, imagen, pedido.notas_adicionales,
+                cifrar(pedido.descripcion, _contexto("descripcion", cita_id)),
+                cifrar(imagen, _contexto("imagen_diseno", cita_id)),
+                huella(imagen),
+                cifrar(pedido.notas_adicionales, _contexto("notas_adicionales", cita_id)),
             ),
         )
         cita = _leer_cita(cursor, cursor.fetchone()["id"])
@@ -343,7 +381,10 @@ def cancelar_cita(cita_id: str, peticion: PeticionCancelarCita, cliente: dict = 
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT cliente_id, estado, fecha_cita FROM citas WHERE id = %s FOR UPDATE;", (cita_id,))
+        cursor.execute(
+            "SELECT id, cliente_id, estado, fecha_cita, notas_adicionales FROM citas WHERE id = %s FOR UPDATE;",
+            (cita_id,),
+        )
         cita = cursor.fetchone()
         if not cita:
             raise HTTPException(status_code=404, detail="La cita no existe.")
@@ -354,16 +395,18 @@ def cancelar_cita(cita_id: str, peticion: PeticionCancelarCita, cliente: dict = 
         if a_hora_estudio(cita["fecha_cita"]) <= ahora_estudio():
             raise HTTPException(status_code=409, detail="No se puede cancelar una cita que ya pasó.")
 
-        notas = f"Cancelada por el cliente: {peticion.motivo}" if peticion.motivo else None
+        notas = cita["notas_adicionales"]
+        if peticion.motivo:
+            contexto = _contexto("notas_adicionales", cita_id)
+            try:
+                anteriores = descifrar(notas, contexto)
+            except DatoAlterado:
+                anteriores = None
+            nuevas = "\n".join(filter(None, [anteriores, f"Cancelada por el cliente: {peticion.motivo}"]))
+            notas = cifrar(nuevas, contexto)
         cursor.execute(
-            """
-            UPDATE citas
-            SET estado = 'cancelada',
-                notas_adicionales = CASE WHEN %s::text IS NULL THEN notas_adicionales
-                                         ELSE CONCAT_WS(E'\\n', notas_adicionales, %s::text) END
-            WHERE id = %s;
-            """,
-            (notas, notas, cita_id),
+            "UPDATE citas SET estado = 'cancelada', notas_adicionales = %s WHERE id = %s;",
+            (notas, cita_id),
         )
         actualizada = _leer_cita(cursor, cita_id)
         conn.commit()
@@ -419,7 +462,7 @@ def reagendar_cita(cita_id: str, peticion: PeticionReagendarCita, tatuador: dict
 
         cursor.execute(
             "UPDATE citas SET fecha_cita = %s, estado = 'reagendada', motivo_reagenda = %s WHERE id = %s;",
-            (nueva_fecha, motivo, cita_id),
+            (nueva_fecha, cifrar(motivo, _contexto("motivo_reagenda", cita_id)), cita_id),
         )
         actualizada = _leer_cita(cursor, cita_id)
         conn.commit()
@@ -512,3 +555,32 @@ def mis_citas(usuario: dict = Depends(usuario_actual)):
         cursor.close()
         conn.close()
     return {"status": "success", "total": len(citas), "citas": citas}
+
+
+def cifrar_citas_existentes() -> int:
+    """Cifra los datos de las citas guardadas antes del cifrado (en claro). Se puede correr varias veces."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT id, " + ", ".join(CAMPOS_CIFRADOS) + " FROM citas WHERE "
+            + " OR ".join(f"({c} IS NOT NULL AND {c} NOT LIKE 'enc:%')" for c in CAMPOS_CIFRADOS)
+            + " FOR UPDATE;"
+        )
+        filas = cursor.fetchall()
+        for fila in filas:
+            nuevos = {
+                c: cifrar(fila[c], _contexto(c, fila["id"])) if fila[c] and not fila[c].startswith("enc:") else fila[c]
+                for c in CAMPOS_CIFRADOS
+            }
+            imagen = fila["imagen_diseno"] if fila["imagen_diseno"] and not fila["imagen_diseno"].startswith("enc:") else None
+            cursor.execute(
+                "UPDATE citas SET " + ", ".join(f"{c} = %s" for c in CAMPOS_CIFRADOS)
+                + ", imagen_sha256 = COALESCE(%s, imagen_sha256) WHERE id = %s;",
+                (*nuevos.values(), huella(imagen), fila["id"]),
+            )
+        conn.commit()
+        return len(filas)
+    finally:
+        cursor.close()
+        conn.close()

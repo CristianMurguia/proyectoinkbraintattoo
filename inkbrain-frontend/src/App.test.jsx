@@ -5,6 +5,7 @@ import App from './App';
 import { formatMXN, formatFecha } from './lib/format';
 import { buscarChoque, esActiva, estimarDuracionHoras } from './lib/agenda';
 import { calcularCotizacion } from './lib/cotizacion';
+import { huellaSHA256 } from './lib/imagen';
 
 // Simula la API: cada ruta 'MÉTODO /ruta' responde [status, cuerpo]. Si ninguna coincide, se pregunta a
 // `backend.manejar` (rutas con ids); si tampoco responde, falla como si no hubiera servidor.
@@ -360,6 +361,7 @@ describe('citas: conectadas a la API', () => {
     expect(peticion.cuerpo).toEqual({
       tatuador_id: 'u-kae', fecha_cita: '2030-01-10 14:00', estilo: 'Blackwork', zona_cuerpo: 'Antebrazo',
       tamano_cm: 15, color: 'Blanco y Negro', descripcion: null, notas_adicionales: 'Alergia al látex', imagen_diseno: null,
+      imagen_sha256: null,
     });
     expect(backend.citas).toHaveLength(1);
     expect(screen.getByText('Kae Vance')).toBeInTheDocument();
@@ -504,6 +506,29 @@ describe('tatuador: ve el diseño completo del cliente', () => {
     expect(window.open).not.toHaveBeenCalled();
   });
 
+  it('muestra la huella SHA-256 de la imagen, o avisa si los datos no pasaron la verificación', async () => {
+    const huella = 'a'.repeat(64);
+    conSesion('tatuador', {}, backendCitas([
+      citaDe(USUARIOS.cliente, vale, { id: 'c-ok', fecha: '2030-03-05', hora: '14:00', imagen_diseno: PNG, imagen_sha256: huella }),
+    ]));
+    const { unmount } = render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver diseño' }));
+    let dialogo = await screen.findByRole('dialog', { name: 'Diseño de Ana López' });
+    expect(within(dialogo).getByText(/Imagen verificada/)).toBeInTheDocument();
+    expect(within(dialogo).getByTitle(huella)).toHaveTextContent('aaaaaaaaaaaaaaaa…');
+    expect(within(dialogo).queryByRole('alert')).not.toBeInTheDocument();
+    unmount();
+
+    conSesion('tatuador', {}, backendCitas([
+      citaDe(USUARIOS.cliente, vale, { id: 'c-mal', fecha: '2030-03-05', hora: '14:00', imagen_diseno: null, datos_integros: false }),
+    ]));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver diseño' }));
+    dialogo = await screen.findByRole('dialog', { name: 'Diseño de Ana López' });
+    expect(within(dialogo).getByRole('alert')).toHaveTextContent(/no pasó la verificación de integridad/);
+    expect(within(dialogo).queryByText(/Imagen verificada/)).not.toBeInTheDocument();
+  });
+
   it('desde la pestaña Diseños también se abre; una imagen externa se abre en otra pestaña para guardarla', async () => {
     conSesion('tatuador', {}, backendCitas([citaDe(USUARIOS.cliente, vale, { fecha: '2030-03-05', hora: '14:00' })]));
     render(<App />);
@@ -515,6 +540,14 @@ describe('tatuador: ve el diseño completo del cliente', () => {
     fireEvent.click(within(dialogo).getByRole('button', { name: 'Descargar' }));
     await waitFor(() => expect(window.open).toHaveBeenCalledWith('https://example.com/rosa.png', '_blank', 'noopener'));
     expect(descargas).toEqual([]);
+  });
+});
+
+describe('integridad de la imagen', () => {
+  it('la huella SHA-256 coincide con la que calcula el servidor (Python hashlib)', async () => {
+    expect(await huellaSHA256('data:image/png;base64,iVBORw0KGgo=')).toBe('e1e10747c2374f621aa59fefede6ef99dc6acdb41b267ab4af408d5529f89ea8');
+    expect(await huellaSHA256('https://image.pollinations.ai/prompt/rosa')).toBeNull();
+    expect(await huellaSHA256(null)).toBeNull();
   });
 });
 

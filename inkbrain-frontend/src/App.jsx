@@ -6,7 +6,7 @@ import { apiFetch, borrarSesion, guardarSesion, leerSesion } from './lib/api';
 import { calcularCotizacion } from './lib/cotizacion';
 import { buscarChoque, estimarDuracionHoras, opcionesDeHorario, yaPaso } from './lib/agenda';
 import { formatMXN } from './lib/format';
-import { imagenParaGuardar } from './lib/imagen';
+import { huellaSHA256, imagenParaGuardar } from './lib/imagen';
 import { convertImageToTattooStencil } from './lib/stencil';
 import { useColorMode } from './hooks/useColorMode';
 
@@ -267,6 +267,7 @@ export default function App() {
 
     setAgendando(true);
     try {
+      const imagen = await imagenParaGuardar(generatedImage || uploadedPreview);
       const r = await apiFetch('/citas/agendar', {
         method: 'POST',
         token,
@@ -279,7 +280,8 @@ export default function App() {
           color: quoteParams.color,
           descripcion: (promptText || refNotes).trim() || null,
           notas_adicionales: notas.trim() || null,
-          imagen_diseno: await imagenParaGuardar(generatedImage || uploadedPreview),
+          imagen_diseno: imagen,
+          imagen_sha256: await huellaSHA256(imagen),
         },
       });
       setAppointments((prev) => [...prev, r.cita]);

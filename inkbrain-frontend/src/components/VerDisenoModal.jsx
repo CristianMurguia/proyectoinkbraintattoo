@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, Col, Modal, Row } from 'react-bootstrap';
-import { Download, ExternalLink, ImageIcon, ZoomIn, ZoomOut } from 'lucide-react';
+import { Download, ExternalLink, ImageIcon, ShieldAlert, ShieldCheck, ZoomIn, ZoomOut } from 'lucide-react';
 import { formatFecha, formatMXN } from '../lib/format';
 import { abrirImagen, descargarImagen } from '../lib/imagen';
 import { TINTAS } from '../data/opciones';
@@ -25,6 +25,7 @@ export default function VerDisenoModal({ cita, onHide }) {
     ['Tinta', cita.color && nombreTinta(cita.color)],
     ['Cotización', cita.cotizacion != null && formatMXN(cita.cotizacion)],
   ].filter(([, valor]) => valor);
+  const alterada = cita.datos_integros === false;
 
   return (
     <Modal show onHide={onHide} centered size="xl" fullscreen="md-down" aria-labelledby="diseno-titulo">
@@ -63,6 +64,12 @@ export default function VerDisenoModal({ cita, onHide }) {
           </Col>
           <Col lg={5} className="d-grid gap-3 align-content-start">
             <div><StatusBadge estado={cita.estado} /></div>
+            {alterada && (
+              <div className="alert alert-danger d-flex gap-2 mb-0" role="alert">
+                <ShieldAlert size={20} className="flex-shrink-0" aria-hidden="true" />
+                <span className="t-subhead">Parte de los datos de esta cita no pasó la verificación de integridad y no se muestra. Pide al cliente que te los envíe de nuevo.</span>
+              </div>
+            )}
             <section aria-labelledby="diseno-idea">
               <h3 id="diseno-idea" className="t-headline mb-1">Idea del cliente</h3>
               <p className="t-body mb-0 texto-completo">{cita.descripcion || 'Sin descripción.'}</p>
@@ -72,6 +79,12 @@ export default function VerDisenoModal({ cita, onHide }) {
                 <h3 id="diseno-notas" className="t-headline mb-1">Notas</h3>
                 <p className="t-body mb-0 texto-completo">{cita.notas}</p>
               </section>
+            )}
+            {cita.imagen_sha256 && (
+              <p className="t-footnote text-label-2 mb-0 d-flex gap-1 align-items-start">
+                <ShieldCheck size={16} className="flex-shrink-0 text-success" aria-hidden="true" />
+                <span>Imagen verificada (SHA-256: <code title={cita.imagen_sha256}>{cita.imagen_sha256.slice(0, 16)}…</code>)</span>
+              </p>
             )}
             <dl className="datos-diseno mb-0">
               {datos.map(([etiqueta, valor]) => (
