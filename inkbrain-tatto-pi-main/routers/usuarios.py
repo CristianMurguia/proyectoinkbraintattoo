@@ -1,19 +1,22 @@
 # routers/usuarios.py
-from typing import Literal
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
-from services.correo import enviar_correo_verificacion, normalizar_correo
+from services.correo import enviar_correo_verificacion, enviar_invitacion, normalizar_correo
 from services.seguridad import (
+    correo_sin_confirmar,
     crear_token_sesion,
+    cuenta_de_baja,
     hash_token,
     HORAS_VALIDEZ_ENLACE,
+    HORAS_VALIDEZ_INVITACION,
     hashear_contrasena,
     nuevo_token_verificacion,
+    requiere_rol,
     usuario_actual,
     usuario_publico,
+    validar_contrasena,
     verificar_contrasena,
 )
 
@@ -25,12 +28,12 @@ router = APIRouter(
 SEGUNDOS_ENTRE_REENVIOS = 60
 
 
-# --- MODELOS DE DATOS ---
 class PeticionRegistrarUsuario(BaseModel):
     nombre: str = Field(min_length=2, max_length=80)
     email: str = Field(max_length=254)
-    contrasena: str = Field(min_length=8)
-    rol: Literal["cliente", "tatuador"]
+    contrasena: str
+    # Solo se registran clientes. Los tatuadores los da de alta el administrador (routers/admin.py).
+    rol: str = "cliente"
 
     @field_validator("nombre")
     @classmethod
@@ -43,11 +46,13 @@ class PeticionRegistrarUsuario(BaseModel):
     @field_validator("contrasena")
     @classmethod
     def contrasena_segura(cls, valor: str) -> str:
-        # bcrypt solo usa los primeros 72 bytes
-        if len(valor.encode("utf-8")) > 72:
-            raise ValueError("La contraseña es demasiado larga (máximo 72 caracteres).")
-        if valor.isdigit() or valor.isalpha():
-            raise ValueError("La contraseña debe combinar letras y números.")
+        return validar_contrasena(valor)
+
+    @field_validator("rol")
+    @classmethod
+    def solo_clientes(cls, valor: str) -> str:
+        if valor != "cliente":
+            raise ValueError("Las cuentas de tatuador las da de alta el administrador del estudio.")
         return valor
 
 
@@ -64,11 +69,19 @@ class PeticionReenviar(BaseModel):
     email: str = Field(max_length=254)
 
 
+class PeticionAceptarInvitacion(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    contrasena: str
+
+    @field_validator("contrasena")
+    @classmethod
+    def contrasena_segura(cls, valor: str) -> str:
+        return validar_contrasena(valor)
+
+
 def _sesion(usuario: dict) -> dict:
     return {"status": "success", "token": crear_token_sesion(usuario), "usuario": usuario_publico(usuario)}
 
-
-# --- ENDPOINTS ---
 
 @router.post("/registrar", status_code=201)
 def registrar_usuario(usuario: PeticionRegistrarUsuario):
@@ -96,7 +109,7 @@ def registrar_usuario(usuario: PeticionRegistrarUsuario):
                                   verificacion_token_hash, verificacion_expira, verificacion_enviada_en)
             VALUES (%s, %s, %s, %s, FALSE, %s, NOW() + %s * INTERVAL '1 hour', NOW()) RETURNING id;
             """,
-            (usuario.nombre, email, hashear_contrasena(usuario.contrasena), usuario.rol, token_hash, HORAS_VALIDEZ_ENLACE),
+            (usuario.nombre, email, hashear_contrasena(usuario.contrasena), "cliente", token_hash, HORAS_VALIDEZ_ENLACE),
         )
         nuevo_id = cursor.fetchone()["id"]
 
@@ -136,6 +149,7 @@ def verificar_correo(peticion: PeticionVerificar):
             UPDATE usuarios
             SET email_verificado = TRUE, verificacion_token_hash = NULL, verificacion_expira = NULL
             WHERE verificacion_token_hash = %s AND verificacion_expira > NOW()
+              AND activo AND NOT invitacion_pendiente
             RETURNING id, nombre, email, rol;
             """,
             (hash_token(peticion.token),),
@@ -176,16 +190,19 @@ def reenviar_verificacion(peticion: PeticionReenviar):
     try:
         cursor.execute(
             """
-            SELECT id, nombre, email_verificado,
+            SELECT id, nombre, rol, email_verificado, activo, invitacion_pendiente,
                    COALESCE(verificacion_enviada_en > NOW() - %s * INTERVAL '1 second', FALSE) AS muy_pronto
             FROM usuarios WHERE LOWER(email) = %s FOR UPDATE;
             """,
             (SEGUNDOS_ENTRE_REENVIOS, email),
         )
         usuario = cursor.fetchone()
-        if not usuario or usuario["email_verificado"] or usuario["muy_pronto"]:
+        if not usuario or not usuario["activo"] or usuario["email_verificado"] or usuario["muy_pronto"]:
             return respuesta
 
+        # Una cuenta invitada (tatuador o administrador) que aún no se activa recibe otra invitación
+        invitado = usuario["invitacion_pendiente"]
+        horas = HORAS_VALIDEZ_INVITACION if invitado else HORAS_VALIDEZ_ENLACE
         token, token_hash = nuevo_token_verificacion()
         cursor.execute(
             """
@@ -193,11 +210,50 @@ def reenviar_verificacion(peticion: PeticionReenviar):
                                 verificacion_enviada_en = NOW()
             WHERE id = %s;
             """,
-            (token_hash, HORAS_VALIDEZ_ENLACE, usuario["id"]),
+            (token_hash, horas, usuario["id"]),
         )
-        enviar_correo_verificacion(email, usuario["nombre"], token)
+        if invitado:
+            enviar_invitacion(email, usuario["nombre"], token, horas, usuario["rol"])
+        else:
+            enviar_correo_verificacion(email, usuario["nombre"], token)
         conn.commit()
         return respuesta
+    except HTTPException:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@router.post("/aceptar-invitacion")
+def aceptar_invitacion(peticion: PeticionAceptarInvitacion):
+    """
+    Una cuenta creada por el estudio (tatuador o administrador) elige su contraseña con el enlace de la
+    invitación. Abrir ese enlace también confirma su correo, así que entra directo.
+    """
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            UPDATE usuarios
+            SET password_hash = %s, email_verificado = TRUE, invitacion_pendiente = FALSE,
+                verificacion_token_hash = NULL, verificacion_expira = NULL
+            WHERE verificacion_token_hash = %s AND verificacion_expira > NOW()
+              AND invitacion_pendiente AND activo
+            RETURNING id, nombre, email, rol;
+            """,
+            (hashear_contrasena(peticion.contrasena), hash_token(peticion.token)),
+        )
+        usuario = cursor.fetchone()
+        if not usuario:
+            raise HTTPException(
+                status_code=400,
+                detail="La invitación no es válida o ya venció. Pide al administrador que te la reenvíe.",
+            )
+        conn.commit()
+        return {**_sesion(usuario), "mensaje": "¡Listo! Tu cuenta ya está activa."}
     except HTTPException:
         conn.rollback()
         raise
@@ -219,7 +275,7 @@ def iniciar_sesion(peticion: PeticionLogin):
     cursor = conn.cursor()
     try:
         cursor.execute(
-            "SELECT id, nombre, email, rol, password_hash, email_verificado FROM usuarios WHERE LOWER(email) = %s;",
+            "SELECT id, nombre, email, rol, password_hash, email_verificado, activo FROM usuarios WHERE LOWER(email) = %s;",
             (email,),
         )
         usuario = cursor.fetchone()
@@ -236,11 +292,10 @@ def iniciar_sesion(peticion: PeticionLogin):
             )
             conn.commit()
 
+        if not usuario["activo"]:
+            raise cuenta_de_baja()
         if not usuario["email_verificado"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Confirma tu correo para entrar. Revisa tu bandeja de entrada o pide un enlace nuevo.",
-            )
+            raise correo_sin_confirmar()
         return _sesion(usuario)
     finally:
         cursor.close()
@@ -254,12 +309,14 @@ def mi_usuario(usuario: dict = Depends(usuario_actual)):
 
 
 @router.get("/obtener")
-def obtener_usuarios(_: dict = Depends(usuario_actual)):
-    """Lista de usuarios (requiere sesión iniciada)."""
+def obtener_usuarios(_: dict = Depends(requiere_rol("admin"))):
+    """Lista de todas las cuentas (solo el administrador: incluye correos)."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, nombre, email, rol FROM usuarios;")
-    usuarios = cursor.fetchall()
-    cursor.close()
-    conn.close()
+    try:
+        cursor.execute("SELECT id, nombre, email, rol, activo, email_verificado FROM usuarios ORDER BY fecha_registro;")
+        usuarios = cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
     return {"status": "success", "usuarios": usuarios}

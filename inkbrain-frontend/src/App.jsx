@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Container, Toast } from 'react-bootstrap';
-import { CalendarCheck, CalendarClock, CalendarPlus, CircleCheck, LayoutGrid, Wand2 } from 'lucide-react';
+import { CalendarCheck, CalendarClock, CalendarPlus, CircleCheck, LayoutGrid, UsersRound, Wand2 } from 'lucide-react';
 
-import { ANTICIPO_MXN, ARTISTS, INITIAL_APPOINTMENTS, INITIAL_DESIGNS } from './data/demo';
-import { API_URL, apiFetch, borrarSesion, guardarSesion, leerSesion } from './lib/api';
+import { apiFetch, borrarSesion, guardarSesion, leerSesion } from './lib/api';
 import { calcularCotizacion } from './lib/cotizacion';
-import { buscarChoque, esActiva, estimarDuracionHoras, opcionesDeHorario, yaPaso } from './lib/agenda';
+import { buscarChoque, estimarDuracionHoras, opcionesDeHorario, yaPaso } from './lib/agenda';
 import { formatMXN } from './lib/format';
+import { imagenParaGuardar } from './lib/imagen';
 import { convertImageToTattooStencil } from './lib/stencil';
 import { useColorMode } from './hooks/useColorMode';
 
@@ -14,22 +14,35 @@ import AppNavbar, { TabBar } from './components/AppNavbar';
 import PantallaAcceso from './views/PantallaAcceso';
 import VistaEstudio from './views/VistaEstudio';
 import VistaAgendar from './views/VistaAgendar';
+import VistaAdminTatuadores from './views/VistaAdminTatuadores';
 import { VistaAgendaTatuador, VistaDisenosTatuador, VistaMisCitas } from './views/VistasListas';
+
+// Primera pestaña de cada rol (a donde lleva el logo y donde se entra al iniciar sesión).
+const INICIO_POR_ROL = { tatuador: 'panel-tatuador', admin: 'admin-tatuadores', cliente: 'ia-cotizador' };
+const inicioDe = (rol) => INICIO_POR_ROL[rol] || INICIO_POR_ROL.cliente;
 
 export default function App() {
   const { modo, alternar } = useColorMode();
 
-  // Sesión real con la API. Sin sesión (o sin correo confirmado) solo se muestra la pantalla de acceso.
+  // Sin sesión (o sin correo confirmado) solo se muestra la pantalla de acceso.
   const [sesion, setSesion] = useState(leerSesion);
   const user = sesion?.usuario ?? null;
 
-  // Navegación
-  const [activeTab, setActiveTab] = useState(() => (leerSesion()?.usuario.rol === 'tatuador' ? 'panel-tatuador' : 'ia-cotizador'));
+  const [activeTab, setActiveTab] = useState(() => inicioDe(leerSesion()?.usuario.rol));
   const [notification, setNotification] = useState(null);
 
-  // Datos compartidos entre cliente y tatuador
-  const [designs, setDesigns] = useState(INITIAL_DESIGNS);
-  const [appointments, setAppointments] = useState(INITIAL_APPOINTMENTS);
+  // Tatuadores que el cliente puede elegir: los que dio de alta el administrador (null = cargando)
+  const [tatuadores, setTatuadores] = useState(null);
+
+  // Citas de la sesión: las del cliente o la agenda del tatuador
+  const [appointments, setAppointments] = useState([]);
+  const [citasListas, setCitasListas] = useState(false);
+  const [agendando, setAgendando] = useState(false);
+
+  // Horarios ocupados del tatuador elegido en la fecha elegida (de todos sus clientes).
+  // `version` sube para volver a pedirlos después de agendar, cancelar o un choque.
+  const [ocupados, setOcupados] = useState({ clave: null, lista: [] });
+  const [versionAgenda, setVersionAgenda] = useState(0);
 
   // Generador IA + cotizador
   const [aiMode, setAiMode] = useState('texto'); // 'texto' | 'imagen'
@@ -45,32 +58,45 @@ export default function App() {
     zona: 'Antebrazo',
     tamano: 15,
     color: 'Blanco y Negro',
-    tatuador_id: 1,
+    tatuador_id: '',
   });
 
   const [bookingForm, setBookingForm] = useState({ fecha: '', hora: '', notas: '' });
 
   const esTatuador = user?.rol === 'tatuador';
-  const cotizacionActual = calcularCotizacion(quoteParams, ARTISTS);
-  const artistaActual = ARTISTS.find((a) => a.id === Number(quoteParams.tatuador_id)) || ARTISTS[0];
+  const esAdmin = user?.rol === 'admin';
+  // Si el tatuador elegido ya no está disponible (p. ej. lo dieron de baja), se toma el primero de la lista.
+  const artistaActual = tatuadores?.find((t) => t.id === quoteParams.tatuador_id) || tatuadores?.[0] || null;
+  const cotizacionActual = calcularCotizacion(quoteParams, artistaActual?.tarifaBase);
   const duracionActual = estimarDuracionHoras(quoteParams.tamano);
+  const claveAgenda = artistaActual && bookingForm.fecha ? `${artistaActual.id}|${bookingForm.fecha}` : null;
+  const agendaLista = ocupados.clave === claveAgenda;
   const horariosActuales = opcionesDeHorario({
-    citas: appointments,
-    tatuador_id: artistaActual.id,
+    citas: agendaLista ? ocupados.lista : [],
+    tatuador_id: artistaActual?.id,
     fecha: bookingForm.fecha,
     duracion_horas: duracionActual,
-  });
+  }).map((h) => (claveAgenda && !agendaLista && !h.disabled ? { ...h, disabled: true, motivo: 'Cargando' } : h));
 
-  const tabs = esTatuador
+  // El tatuador ve como "diseños" los que sus clientes adjuntaron a sus citas.
+  const disenosTatuador = appointments.filter((c) => c.imagen_diseno || c.descripcion);
+
+  const tabs = esAdmin
+    ? [{ id: 'admin-tatuadores', label: 'Tatuadores', icon: UsersRound }]
+    : esTatuador
     ? [
         { id: 'panel-tatuador', label: 'Agenda', icon: CalendarClock, count: appointments.length },
-        { id: 'disenos-tatuador', label: 'Diseños', icon: LayoutGrid, count: designs.length },
+        { id: 'disenos-tatuador', label: 'Diseños', icon: LayoutGrid, count: disenosTatuador.length },
       ]
     : [
         { id: 'ia-cotizador', label: 'Diseñar', icon: Wand2 },
         { id: 'agendar', label: 'Agendar', icon: CalendarPlus },
         { id: 'mis-citas', label: 'Mis citas', icon: CalendarCheck, count: appointments.length },
       ];
+
+  // Si el rol cambió (p. ej. el administrador lo dio de alta como tatuador), la pestaña abierta
+  // puede no existir para el rol nuevo: se muestra la primera de su rol.
+  const tabActual = tabs.some((t) => t.id === activeTab) ? activeTab : tabs[0].id;
 
   const notify = (msg) => setNotification({ id: Date.now(), msg });
 
@@ -82,13 +108,18 @@ export default function App() {
   const iniciarSesion = useCallback((nueva, mensaje) => {
     guardarSesion(nueva);
     setSesion(nueva);
-    setActiveTab(nueva.usuario.rol === 'tatuador' ? 'panel-tatuador' : 'ia-cotizador');
+    setActiveTab(inicioDe(nueva.usuario.rol));
     setNotification({ id: Date.now(), msg: mensaje || `Hola, ${nueva.usuario.nombre}.` });
   }, []);
 
   const cerrarSesion = useCallback((mensaje) => {
     borrarSesion();
     setSesion(null);
+    // Que la siguiente cuenta que entre en este navegador no vea datos de la anterior
+    setAppointments([]);
+    setCitasListas(false);
+    setTatuadores(null);
+    setOcupados({ clave: null, lista: [] });
     setActiveTab('ia-cotizador');
     setNotification({ id: Date.now(), msg: mensaje });
   }, []);
@@ -104,19 +135,60 @@ export default function App() {
       .catch((e) => { if (e.status === 401 || e.status === 403) cerrarSesion('Tu sesión terminó. Vuelve a iniciar sesión.'); });
   }, [token, cerrarSesion]);
 
-  // Cargar datos reales si el backend responde (solo con sesión iniciada)
-  useEffect(() => {
-    if (!token) return;
-    fetch(`${API_URL}/citas/`, { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => { if (Array.isArray(data) && data.length > 0) setAppointments(data); })
-      .catch(() => {});
+  const rolActual = user?.rol;
 
-    fetch(`${API_URL}/disenos/`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => { if (Array.isArray(data) && data.length > 0) setDesigns(data); })
-      .catch(() => {});
-  }, [token]);
+  // Tatuadores que puede elegir el cliente
+  useEffect(() => {
+    if (!token || rolActual !== 'cliente') return;
+    let vigente = true;
+    apiFetch('/tatuadores/', { token })
+      .then((r) => {
+        if (!vigente) return;
+        setTatuadores(r.tatuadores.map((t) => ({
+          id: t.id,
+          nombre: t.nombre,
+          especialidad: t.especialidad,
+          tarifaBase: Number(t.tarifa_base),
+        })));
+      })
+      .catch(() => { if (vigente) setTatuadores([]); });
+    return () => { vigente = false; };
+  }, [token, rolActual]);
+
+  // Citas de la sesión (el administrador no tiene)
+  useEffect(() => {
+    if (!token || rolActual === 'admin') return;
+    let vigente = true;
+    apiFetch('/citas/', { token })
+      .then((r) => { if (vigente) setAppointments(r.citas); })
+      .catch((e) => {
+        if (!vigente) return;
+        if (e.status === 401 || e.status === 403) cerrarSesion('Tu sesión terminó. Vuelve a iniciar sesión.');
+        else setNotification({ id: Date.now(), msg: 'No pudimos cargar tus citas. Recarga la página para intentarlo de nuevo.' });
+      })
+      .finally(() => { if (vigente) setCitasListas(true); });
+    return () => { vigente = false; };
+  }, [token, rolActual, cerrarSesion]);
+
+  // Agenda del tatuador elegido para la fecha elegida (para tachar los horarios ocupados)
+  useEffect(() => {
+    if (!token || rolActual !== 'cliente' || !claveAgenda) return;
+    const [tatuadorId, fecha] = claveAgenda.split('|');
+    let vigente = true;
+    apiFetch(`/citas/tatuador/${tatuadorId}/agenda?fecha=${fecha}`, { token })
+      .then((r) => {
+        if (!vigente) return;
+        setOcupados({
+          clave: claveAgenda,
+          lista: r.horarios_ocupados.map((o) => ({ ...o, id: `ocupado-${o.cita_id}`, tatuador_id: tatuadorId })),
+        });
+      })
+      // Si no se pudo leer la agenda, se deja elegir: la API rechaza el horario si está ocupado.
+      .catch(() => { if (vigente) setOcupados({ clave: claveAgenda, lista: [] }); });
+    return () => { vigente = false; };
+  }, [token, rolActual, claveAgenda, versionAgenda]);
+
+  const reemplazarCita = (cita) => setAppointments((prev) => prev.map((c) => (c.id === cita.id ? cita : c)));
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
@@ -126,7 +198,8 @@ export default function App() {
     setGeneratedImage(null); // limpia el resultado anterior para mostrar la nueva referencia
   };
 
-  // Generar diseño con IA (desde texto o transformando la imagen subida)
+  // Generar diseño: desde texto con la IA de Pollinations, o convirtiendo la imagen subida en plantilla
+  // dentro del navegador.
   const handleGenerateDesign = async (e) => {
     e.preventDefault();
     if (aiMode === 'texto' && !promptText.trim()) {
@@ -139,82 +212,27 @@ export default function App() {
     }
 
     setIsGenerating(true);
-
     try {
-      let resultUrl = null;
-
-      if (aiMode === 'imagen' && uploadedFile) {
-        // 1. Intenta procesar en el backend si está disponible
-        const formData = new FormData();
-        formData.append('file', uploadedFile);
-        formData.append('estilo', quoteParams.estilo);
-        formData.append('notas', refNotes);
-        try {
-          const res = await fetch(`${API_URL}/disenos/procesar`, { method: 'POST', body: formData });
-          if (res.ok) {
-            const blob = await res.blob();
-            resultUrl = URL.createObjectURL(blob);
-          }
-        } catch { /* backend no disponible */ }
-
-        // 2. Si no hay backend, convierte la imagen en plantilla dentro del navegador
-        if (!resultUrl && uploadedPreview) {
-          await new Promise((r) => setTimeout(r, 600));
-          resultUrl = await convertImageToTattooStencil(uploadedPreview, quoteParams.estilo, quoteParams.color);
-        }
+      let resultUrl;
+      if (aiMode === 'imagen') {
+        resultUrl = await convertImageToTattooStencil(uploadedPreview, quoteParams.estilo, quoteParams.color);
       } else {
-        // Modo texto: 1. intenta con el backend
-        try {
-          const res = await fetch(`${API_URL}/disenos/generar`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: promptText, estilo: quoteParams.estilo }),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            resultUrl = data.imagen_url || data.url;
-          }
-        } catch { /* backend no disponible */ }
+        const colorPrompt = quoteParams.color === 'Blanco y Negro'
+          ? 'black and grey ink only, monochrome, white background'
+          : 'vibrant tattoo colors, white background';
+        const fullPrompt = `Tattoo stencil design of ${promptText}, ${quoteParams.estilo} tattoo style, clean lineart, professional tattoo flash sheet, ${colorPrompt}`;
+        const seed = Math.floor(Math.random() * 1000000);
+        resultUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=768&height=768&seed=${seed}&nologo=true`;
 
-        // 2. Genera el diseño con IA a partir de la descripción
-        if (!resultUrl) {
-          const colorPrompt = quoteParams.color === 'Blanco y Negro'
-            ? 'black and grey ink only, monochrome, white background'
-            : 'vibrant tattoo colors, white background';
-
-          const fullPrompt = `Tattoo stencil design of ${promptText}, ${quoteParams.estilo} tattoo style, clean lineart, professional tattoo flash sheet, ${colorPrompt}`;
-          const encodedPrompt = encodeURIComponent(fullPrompt);
-          const seed = Math.floor(Math.random() * 1000000);
-          const aiUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=768&height=768&seed=${seed}&nologo=true`;
-
-          await new Promise((resolve, reject) => {
-            const img = new Image();
-            img.onload = resolve;
-            img.onerror = reject;
-            img.src = aiUrl;
-          });
-
-          resultUrl = aiUrl;
-        }
+        await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = resultUrl;
+        });
       }
 
       setGeneratedImage(resultUrl);
-
-      const newDesign = {
-        id: Date.now(),
-        cliente: user?.nombre || 'Cliente invitado',
-        prompt: aiMode === 'texto'
-          ? promptText
-          : `${refNotes ? refNotes + ' — ' : ''}Plantilla desde referencia (${quoteParams.estilo})`,
-        estilo: quoteParams.estilo,
-        zona: quoteParams.zona,
-        tamano: quoteParams.tamano,
-        cotizacion: cotizacionActual,
-        imagen: resultUrl,
-        fecha: new Date().toISOString().split('T')[0],
-      };
-
-      setDesigns([newDesign, ...designs]);
       notify(`Tu diseño está listo. Cotización estimada: ${formatMXN(cotizacionActual)}.`);
     } catch {
       notify('No pudimos crear el diseño. Inténtalo de nuevo.');
@@ -223,97 +241,95 @@ export default function App() {
     }
   };
 
-  // Agendar cita con el diseño y la cotización actuales
+  // Agendar cita con el diseño y la cotización actuales. El precio y la duración definitivos
+  // los calcula la API, que también rechaza el horario si otro cliente lo tomó primero.
   const handleBookAppointment = async (e) => {
     e.preventDefault();
-
-    // Revalida justo antes de guardar: la agenda pudo cambiar mientras el cliente llenaba el formulario.
-    const propuesta = { tatuador_id: artistaActual.id, fecha: bookingForm.fecha, hora: bookingForm.hora, duracion_horas: duracionActual };
-    if (!bookingForm.fecha || !bookingForm.hora) {
+    if (agendando) return;
+    if (!artistaActual) {
+      notify('Elige un tatuador disponible.');
+      return;
+    }
+    const { fecha, hora, notas } = bookingForm;
+    if (!fecha || !hora) {
       notify('Elige una fecha y un horario disponibles.');
       return;
     }
-    if (yaPaso(propuesta.fecha, propuesta.hora)) {
+    if (yaPaso(fecha, hora)) {
       notify('Ese horario ya pasó. Elige otro.');
       return;
     }
-    if (buscarChoque(appointments, propuesta)) {
+    if (buscarChoque(ocupados.lista, { tatuador_id: artistaActual.id, fecha, hora, duracion_horas: duracionActual })) {
       setBookingForm((prev) => ({ ...prev, hora: '' }));
       notify(`${artistaActual.nombre} ya tiene una cita a esa hora. Elige otro horario.`);
       return;
     }
 
-    const newCita = {
-      id: Date.now(),
-      cliente_id: user.id,
-      cliente: user.nombre,
-      tatuador_id: artistaActual.id,
-      artista: artistaActual.nombre,
-      fecha: bookingForm.fecha,
-      hora: bookingForm.hora,
-      duracion_horas: duracionActual,
-      zona_cuerpo: quoteParams.zona,
-      tamano_cm: quoteParams.tamano,
-      estilo: quoteParams.estilo,
-      descripcion: promptText || refNotes || bookingForm.notas || 'Diseño personalizado desde el estudio IA',
-      cotizacion: cotizacionActual,
-      anticipo: ANTICIPO_MXN,
-      imagen_diseno: generatedImage || uploadedPreview || designs[0]?.imagen,
-      estado: 'Pendiente',
-    };
-
+    setAgendando(true);
     try {
-      await fetch(`${API_URL}/citas/`, {
+      const r = await apiFetch('/citas/agendar', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newCita),
+        token,
+        body: {
+          tatuador_id: artistaActual.id,
+          fecha_cita: `${fecha} ${hora}`,
+          estilo: quoteParams.estilo,
+          zona_cuerpo: quoteParams.zona,
+          tamano_cm: quoteParams.tamano,
+          color: quoteParams.color,
+          descripcion: (promptText || refNotes).trim() || null,
+          notas_adicionales: notas.trim() || null,
+          imagen_diseno: await imagenParaGuardar(generatedImage || uploadedPreview),
+        },
       });
-    } catch { /* backend no disponible */ }
-
-    setAppointments((prev) => [newCita, ...prev]);
-    setBookingForm({ fecha: '', hora: '', notas: '' });
-    navigate('mis-citas');
-    notify('Cita agendada. El tatuador ya puede ver tu diseño y tu cotización.');
+      setAppointments((prev) => [...prev, r.cita]);
+      setBookingForm({ fecha: '', hora: '', notas: '' });
+      setVersionAgenda((v) => v + 1);
+      navigate('mis-citas');
+      notify(r.mensaje);
+    } catch (err) {
+      if (err.status === 409) {
+        // Otro cliente tomó el horario: se refresca la agenda para tacharlo
+        setBookingForm((prev) => ({ ...prev, hora: '' }));
+        setVersionAgenda((v) => v + 1);
+      }
+      notify(err.message);
+    } finally {
+      setAgendando(false);
+    }
   };
 
-  const updateAppointmentStatus = (id, nuevoEstado) => {
-    setAppointments((prev) => prev.map((c) => (c.id === id ? { ...c, estado: nuevoEstado } : c)));
-    notify(`Cita ${nuevoEstado.toLowerCase()}.`);
-  };
-
-  // El cliente cancela una de sus citas; el horario vuelve a quedar libre para otros clientes.
-  const cancelAppointment = (id) => {
-    const cita = appointments.find((c) => c.id === id);
-    if (!cita || !user || cita.cliente_id !== user.id || !esActiva(cita)) {
-      notify('Esta cita no se puede cancelar.');
+  // Acciones sobre una cita existente. Devuelven true si la API aceptó el cambio.
+  const accionCita = async (ruta, body, mensaje) => {
+    try {
+      const r = await apiFetch(ruta, { method: 'PATCH', token, body });
+      reemplazarCita(r.cita);
+      notify(mensaje(r.cita));
+      return true;
+    } catch (err) {
+      notify(err.message);
       return false;
     }
-    setAppointments((prev) => prev.map((c) => (c.id === id ? { ...c, estado: 'Cancelada' } : c)));
-    notify('Cita cancelada. El horario quedó libre.');
-    return true;
+  };
+
+  // El tatuador confirma o rechaza (rechazar libera el horario).
+  const updateAppointmentStatus = (id, nuevoEstado) =>
+    accionCita(`/citas/${id}/estado`, { estado: nuevoEstado.toLowerCase() }, (c) => `Cita ${c.estado}.`);
+
+  // El cliente cancela una de sus citas; el horario vuelve a quedar libre para otros clientes.
+  const cancelAppointment = async (id) => {
+    const ok = await accionCita(`/citas/${id}/cancelar`, {}, () => 'Cita cancelada. El horario quedó libre.');
+    if (ok) setVersionAgenda((v) => v + 1);
+    return ok;
   };
 
   // El tatuador mueve una cita a otra fecha y hora libres de su agenda.
-  const rescheduleAppointment = (id, { fecha, hora, motivo }) => {
-    const cita = appointments.find((c) => c.id === id);
-    if (!cita || !esActiva(cita)) {
-      notify('Esta cita no se puede reagendar.');
-      return false;
-    }
-    if (yaPaso(fecha, hora)) {
-      notify('Elige una fecha y hora futuras.');
-      return false;
-    }
-    if (buscarChoque(appointments, { ...cita, fecha, hora }, id)) {
-      notify('Ese horario ya está ocupado en tu agenda.');
-      return false;
-    }
-    setAppointments((prev) => prev.map((c) => (c.id === id
-      ? { ...c, fecha, hora, estado: 'Reagendada', motivo_reagenda: motivo || null }
-      : c)));
-    notify(`Cita de ${cita.cliente} movida al ${fecha} a las ${hora}.`);
-    return true;
-  };
+  const rescheduleAppointment = (id, { fecha, hora, motivo }) =>
+    accionCita(
+      `/citas/${id}/reagendar`,
+      { nueva_fecha: `${fecha} ${hora}`, motivo: motivo || null },
+      (c) => `Cita de ${c.cliente} movida al ${c.fecha} a las ${c.hora}.`,
+    );
 
   const toast = (
     <div className="toast-stack">
@@ -346,9 +362,9 @@ export default function App() {
       <AppNavbar
         user={user}
         tabs={tabs}
-        activeTab={activeTab}
+        activeTab={tabActual}
         onNavigate={navigate}
-        onHome={() => navigate(esTatuador ? 'panel-tatuador' : 'ia-cotizador')}
+        onHome={() => navigate(inicioDe(user.rol))}
         onLogout={handleLogout}
         colorMode={modo}
         onToggleColorMode={alternar}
@@ -356,7 +372,7 @@ export default function App() {
 
       <main id="contenido" className="app-main py-4 py-lg-5">
         <Container>
-          {activeTab === 'ia-cotizador' && !esTatuador && (
+          {tabActual === 'ia-cotizador' && (
             <VistaEstudio
               aiMode={aiMode}
               onAiModeChange={setAiMode}
@@ -372,12 +388,14 @@ export default function App() {
               quoteParams={quoteParams}
               onQuoteParamsChange={setQuoteParams}
               cotizacion={cotizacionActual}
+              tatuadores={tatuadores}
+              artista={artistaActual}
               onGenerate={handleGenerateDesign}
               onGoToBooking={() => navigate('agendar')}
             />
           )}
 
-          {activeTab === 'agendar' && !esTatuador && (
+          {tabActual === 'agendar' && (
             <VistaAgendar
               bookingForm={bookingForm}
               onChange={setBookingForm}
@@ -386,28 +404,33 @@ export default function App() {
               quoteParams={quoteParams}
               cotizacion={cotizacionActual}
               artista={artistaActual}
-              imagen={generatedImage || uploadedPreview || designs[0]?.imagen}
+              imagen={generatedImage || uploadedPreview}
               descripcion={promptText || refNotes}
               horarios={horariosActuales}
               duracionHoras={duracionActual}
+              agendando={agendando}
             />
           )}
 
-          {activeTab === 'mis-citas' && !esTatuador && (
-            <VistaMisCitas appointments={appointments} user={user} onCancel={cancelAppointment} onGoToStudio={() => navigate('ia-cotizador')} />
+          {tabActual === 'mis-citas' && (
+            <VistaMisCitas appointments={appointments} cargando={!citasListas} user={user} onCancel={cancelAppointment} onGoToStudio={() => navigate('ia-cotizador')} />
           )}
 
-          {esTatuador && activeTab === 'panel-tatuador' && (
-            <VistaAgendaTatuador appointments={appointments} onUpdateStatus={updateAppointmentStatus} onReschedule={rescheduleAppointment} />
+          {tabActual === 'panel-tatuador' && (
+            <VistaAgendaTatuador appointments={appointments} cargando={!citasListas} onUpdateStatus={updateAppointmentStatus} onReschedule={rescheduleAppointment} />
           )}
 
-          {esTatuador && activeTab === 'disenos-tatuador' && (
-            <VistaDisenosTatuador designs={designs} />
+          {tabActual === 'disenos-tatuador' && (
+            <VistaDisenosTatuador designs={disenosTatuador} />
+          )}
+
+          {tabActual === 'admin-tatuadores' && (
+            <VistaAdminTatuadores token={token} onNotify={notify} onSesionVencida={cerrarSesion} />
           )}
         </Container>
       </main>
 
-      <TabBar tabs={tabs} activeTab={activeTab} onNavigate={navigate} />
+      {tabs.length > 1 && <TabBar tabs={tabs} activeTab={tabActual} onNavigate={navigate} />}
 
       {toast}
     </>

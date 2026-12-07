@@ -1,5 +1,4 @@
-// Convierte una imagen subida en un diseño estilo stencil / plantilla de tatuaje usando Canvas.
-// Movida sin cambios desde App.jsx.
+// Convierte una imagen subida en una plantilla de tatuaje (stencil) usando Canvas.
 export const convertImageToTattooStencil = (imageSrc, estilo, colorMode) => {
   return new Promise((resolve, reject) => {
     const img = new Image();

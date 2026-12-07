@@ -1,109 +1,71 @@
 # routers/perfiles_tatuadores.py
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
 from database import get_db_connection
+from services.cotizador import TARIFA_BASE_POR_DEFECTO
+from services.seguridad import requiere_rol, usuario_actual
 
 router = APIRouter(
     prefix="/tatuadores",
-    tags=["Módulo de Perfiles de Tatuadores"]
+    tags=["Módulo de Perfiles de Tatuadores"],
+    dependencies=[Depends(usuario_actual)],
 )
 
-# --- MODELO DE DATOS ---
-class PeticionPerfilTatuador(BaseModel):
-    usuario_id: str
-    especialidad: str
-    tarifa_base: float
-    bio: str
 
-# --- ENDPOINTS ---
+class PeticionPerfilTatuador(BaseModel):
+    especialidad: str | None = Field(default=None, max_length=120)
+    bio: str | None = Field(default=None, max_length=1000)
+
 
 @router.post("/crear-o-actualizar")
-def crear_o_actualizar_perfil(perfil: PeticionPerfilTatuador):
+def crear_o_actualizar_perfil(perfil: PeticionPerfilTatuador, tatuador: dict = Depends(requiere_rol("tatuador"))):
     """
-    Crea el perfil profesional de un tatuador o lo actualiza si ya existe uno.
+    El tatuador de la sesión actualiza su especialidad y su bio. La tarifa base la define el
+    administrador (PATCH /admin/tatuadores/{id}).
     """
     conn = get_db_connection()
     cursor = conn.cursor()
-    
     try:
-        # 1. Verificar si el usuario existe
-        cursor.execute("SELECT id, rol FROM usuarios WHERE id = %s;", (perfil.usuario_id,))
-        usuario = cursor.fetchone()
-        
-        if not usuario:
-            raise HTTPException(status_code=404, detail="El usuario especificado no existe.")
-            
-        # --- VALIDACIÓN ESTRICTA DE ROL ---
-        if usuario['rol'].lower() != 'tatuador':
-            raise HTTPException(
-                status_code=403, 
-                detail=f"Operación denegada. El usuario tiene rol de '{usuario['rol']}'. Solo los tatuadores pueden tener un perfil profesional."
-            )
-            
-        # 2. Insertar o actualizar usando UPSERT (ON CONFLICT) basado en el usuario_id
-        query = """
-            INSERT INTO perfiles_tatuadores (usuario_id, specialty, tarifa_base, bio)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (usuario_id) 
-            DO UPDATE SET 
-                especialidad = EXCLUDED.especialidad,
-                tarifa_base = EXCLUDED.tarifa_base,
-                bio = EXCLUDED.bio
+        cursor.execute(
+            """
+            INSERT INTO perfiles_tatuadores (usuario_id, especialidad, bio)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (usuario_id) DO UPDATE
+                SET especialidad = EXCLUDED.especialidad, bio = EXCLUDED.bio
             RETURNING id;
-        """
-        
-        query_corregida = """
-            INSERT INTO perfiles_tatuadores (usuario_id, especialidad, tarifa_base, bio)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (usuario_id) 
-            DO UPDATE SET 
-                especialidad = EXCLUDED.especialidad,
-                tarifa_base = EXCLUDED.tarifa_base,
-                bio = EXCLUDED.bio
-            RETURNING id;
-        """
-        
-        cursor.execute(query_corregida, (
-            perfil.usuario_id,
-            perfil.especialidad,
-            perfil.tarifa_base,
-            perfil.bio
-        ))
-        
-        perfil_id = cursor.fetchone()['id']
+            """,
+            (tatuador["id"], perfil.especialidad, perfil.bio),
+        )
+        perfil_id = cursor.fetchone()["id"]
         conn.commit()
-        
-        return {
-            "status": "success",
-            "mensaje": "Perfil de tatuador guardado correctamente.",
-            "perfil_id": perfil_id
-        }
-        
-    except Exception as e:
-        conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Error al gestionar el perfil: {str(e)}")
     finally:
         cursor.close()
         conn.close()
+    return {"status": "success", "mensaje": "Perfil de tatuador guardado correctamente.", "perfil_id": perfil_id}
+
 
 @router.get("/")
 def listar_tatuadores():
     """
-    Devuelve la lista de todos los tatuadores con su información de usuario combinada.
+    Tatuadores que el cliente puede elegir: los que dio de alta el administrador, ya activaron su
+    cuenta y no están dados de baja. No incluye correos.
     """
     conn = get_db_connection()
     cursor = conn.cursor()
-    
-    # Hacemos un JOIN para traer el nombre y correo desde la tabla usuarios
-    query = """
-        SELECT p.id, p.usuario_id, u.nombre, u.email, p.especialidad, p.tarifa_base, p.bio
-        FROM perfiles_tatuadores p
-        JOIN usuarios u ON p.usuario_id = u.id;
-    """
-    cursor.execute(query)
-    tatuadores = cursor.fetchall()
-    
-    cursor.close()
-    conn.close()
-    
+    try:
+        cursor.execute(
+            """
+            SELECT u.id, u.nombre, p.especialidad, COALESCE(p.tarifa_base, %s) AS tarifa_base, p.bio
+            FROM usuarios u
+            LEFT JOIN perfiles_tatuadores p ON p.usuario_id = u.id
+            WHERE u.rol = 'tatuador' AND u.activo AND u.email_verificado
+            ORDER BY LOWER(u.nombre);
+            """,
+            (TARIFA_BASE_POR_DEFECTO,),
+        )
+        tatuadores = [{**t, "id": str(t["id"]), "tarifa_base": float(t["tarifa_base"])} for t in cursor.fetchall()]
+    finally:
+        cursor.close()
+        conn.close()
     return {"status": "success", "total": len(tatuadores), "tatuadores": tatuadores}

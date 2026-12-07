@@ -1,21 +1,24 @@
 // Cliente de la API y manejo de la sesión guardada en el navegador.
-import { API_URL as API_URL_DEMO } from '../data/demo';
+import { API_URL as API_URL_POR_DEFECTO } from '../data/opciones';
 
-export const API_URL = (import.meta.env.VITE_API_URL || API_URL_DEMO).replace(/\/$/, '');
+export const API_URL = (import.meta.env.VITE_API_URL || API_URL_POR_DEFECTO).replace(/\/$/, '');
 
 const CLAVE_SESION = 'inkbrain.sesion';
 
 export class ErrorApi extends Error {
-  constructor(mensaje, status) {
+  constructor(mensaje, status, codigo = null) {
     super(mensaje);
     this.status = status;
+    this.codigo = codigo; // p. ej. 'correo_sin_confirmar' o 'cuenta_de_baja'
   }
 }
 
-// FastAPI responde { detail: "texto" } o, si falla la validación, { detail: [{ msg }] }.
+// FastAPI responde { detail: "texto" }, { detail: { codigo, mensaje } } o, si falla la validación,
+// { detail: [{ msg }] }.
 function mensajeDeError(datos, status) {
   const detalle = datos?.detail;
   if (typeof detalle === 'string') return detalle;
+  if (detalle?.mensaje) return detalle.mensaje;
   if (Array.isArray(detalle) && detalle[0]?.msg) return detalle[0].msg.replace(/^Value error, /, '');
   return status >= 500 ? 'El servidor tuvo un problema. Inténtalo de nuevo.' : 'No se pudo completar la solicitud.';
 }
@@ -35,7 +38,7 @@ export async function apiFetch(ruta, { method = 'GET', body, token } = {}) {
     throw new ErrorApi('No pudimos conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.', 0);
   }
   const datos = await respuesta.json().catch(() => null);
-  if (!respuesta.ok) throw new ErrorApi(mensajeDeError(datos, respuesta.status), respuesta.status);
+  if (!respuesta.ok) throw new ErrorApi(mensajeDeError(datos, respuesta.status), respuesta.status, datos?.detail?.codigo ?? null);
   return datos;
 }
 

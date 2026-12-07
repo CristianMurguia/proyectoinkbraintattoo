@@ -1,11 +1,14 @@
 # routers/citas.py
+import uuid
 from datetime import datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
-from services.cotizador import calcular_precio_y_tiempo
+from services.cotizador import COLORES, ESTILOS, TARIFA_BASE_POR_DEFECTO, cotizar_cita, duracion_cita_horas
+from services.imagenes import copiar_imagen_ia, es_url_permitida
 from services.seguridad import a_hora_estudio, ahora_estudio, requiere_rol, usuario_actual
 
 router = APIRouter(
@@ -18,30 +21,88 @@ FORMATO_FECHA = "%Y-%m-%d %H:%M"
 # Estados que ocupan la agenda del tatuador. Una cita cancelada o rechazada libera su horario.
 ESTADOS_ACTIVOS = ("pendiente", "confirmada", "reagendada")
 
+# Imagen del diseño: la imagen en base64 (plantilla o foto hecha en el navegador) o la URL del
+# generador de IA, que al agendar se copia dentro de la cita. Las URL blob: no sirven fuera del navegador.
+MAX_URL_IMAGEN = 2_000
+MAX_DATA_URL_IMAGEN = 1_500_000
+PREFIJOS_DATA_URL = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
 
-# --- MODELOS DE DATOS ---
-# El cliente y el tatuador que hacen cada acción salen del token de sesión, nunca del cuerpo
-# de la petición: así nadie puede agendar, cancelar o reagendar en nombre de otra persona.
+
+# Quién hace cada acción sale de la sesión, nunca del cuerpo de la petición.
+# El precio y la duración los calcula el servidor.
 class PeticionAgendarCita(BaseModel):
-    tatuador_id: str                # Obligatorio: sin tatuador no se puede revisar su agenda
-    diseno_id: str
-    fecha_cita: str                 # 'YYYY-MM-DD HH:MM'
-    ancho_cm: float
-    alto_cm: float
-    complejidad: str
-    notas_adicionales: str | None = None
+    tatuador_id: str = Field(max_length=64)
+    fecha_cita: str                 # 'YYYY-MM-DD HH:MM', hora del estudio
+    estilo: str
+    zona_cuerpo: str = Field(min_length=1, max_length=60)
+    tamano_cm: float = Field(ge=5, le=50)
+    color: str
+    descripcion: str | None = Field(default=None, max_length=500)
+    notas_adicionales: str | None = Field(default=None, max_length=1000)
+    imagen_diseno: str | None = None
+    diseno_id: str | None = None
+
+    @field_validator("estilo")
+    @classmethod
+    def estilo_valido(cls, valor: str) -> str:
+        if valor not in ESTILOS:
+            raise ValueError(f"Estilo no válido. Opciones: {', '.join(ESTILOS)}.")
+        return valor
+
+    @field_validator("color")
+    @classmethod
+    def color_valido(cls, valor: str) -> str:
+        if valor not in COLORES:
+            raise ValueError(f"Color no válido. Opciones: {', '.join(COLORES)}.")
+        return valor
+
+    @field_validator("descripcion", "notas_adicionales")
+    @classmethod
+    def texto_limpio(cls, valor: str | None) -> str | None:
+        valor = (valor or "").strip()
+        return valor or None
+
+    @field_validator("imagen_diseno")
+    @classmethod
+    def imagen_valida(cls, valor: str | None) -> str | None:
+        if not valor:
+            return None
+        if valor.startswith(("https://", "http://")):
+            if len(valor) > MAX_URL_IMAGEN or not es_url_permitida(valor):
+                raise ValueError("La imagen del diseño debe venir del generador de InkBrain.")
+            return valor
+        if valor.startswith(PREFIJOS_DATA_URL):
+            if len(valor) > MAX_DATA_URL_IMAGEN:
+                raise ValueError("La imagen del diseño es demasiado pesada (máximo ~1 MB).")
+            return valor
+        return None  # blob: u otra cosa que no se puede ver fuera del navegador del cliente
 
 
 class PeticionCancelarCita(BaseModel):
-    motivo: str | None = None
+    motivo: str | None = Field(default=None, max_length=300)
 
 
 class PeticionReagendarCita(BaseModel):
     nueva_fecha: str                # 'YYYY-MM-DD HH:MM'
-    motivo: str | None = None
+    motivo: str | None = Field(default=None, max_length=300)
 
 
-# --- FUNCIONES DE APOYO ---
+class PeticionEstadoCita(BaseModel):
+    estado: Literal["confirmada", "rechazada"]
+
+
+class PeticionReasignarCita(BaseModel):
+    tatuador_id: str = Field(max_length=64)
+
+
+def _id_valido(valor: str, mensaje: str) -> str:
+    """Los ids son UUID: uno mal formado es simplemente un recurso que no existe."""
+    try:
+        return str(uuid.UUID(str(valor)))
+    except ValueError:
+        raise HTTPException(status_code=404, detail=mensaje)
+
+
 def _validar_fecha_futura(texto: str) -> datetime:
     try:
         fecha = datetime.strptime(texto, FORMATO_FECHA)
@@ -96,75 +157,132 @@ def _error_choque(choque) -> HTTPException:
     )
 
 
-# --- ENDPOINTS ---
+SELECT_CITA = """
+    SELECT c.id, c.cliente_id, cl.nombre AS cliente, c.tatuador_id, t.nombre AS artista,
+           c.fecha_cita, c.horas_duracion, c.precio_pactado, c.estado,
+           c.estilo, c.zona_cuerpo, c.tamano_cm, c.color, c.descripcion, c.imagen_diseno,
+           c.notas_adicionales, c.motivo_reagenda,
+           d.prompt_utilizado, d.s3_url_imagen
+    FROM citas c
+    LEFT JOIN usuarios cl ON cl.id = c.cliente_id
+    LEFT JOIN usuarios t ON t.id = c.tatuador_id
+    LEFT JOIN disenos_ia d ON d.id = c.diseno_id
+"""
 
-@router.post("/agendar")
+
+def _numero(valor):
+    return float(valor) if valor is not None else None
+
+
+def _cita(fila: dict) -> dict:
+    """Cita con los mismos nombres de campo que usa el frontend."""
+    fecha = a_hora_estudio(fila["fecha_cita"])
+    imagen_ia = fila["s3_url_imagen"] if str(fila["s3_url_imagen"] or "").startswith("http") else None
+    return {
+        "id": str(fila["id"]),
+        "cliente_id": str(fila["cliente_id"]),
+        "cliente": fila["cliente"],
+        "tatuador_id": str(fila["tatuador_id"]) if fila["tatuador_id"] else None,
+        "artista": fila["artista"] or "Tatuador eliminado",
+        "fecha": fecha.strftime("%Y-%m-%d"),
+        "hora": fecha.strftime("%H:%M"),
+        "duracion_horas": _numero(fila["horas_duracion"]),
+        "cotizacion": _numero(fila["precio_pactado"]),
+        "estado": str(fila["estado"]).lower(),
+        "estilo": fila["estilo"],
+        "zona_cuerpo": fila["zona_cuerpo"],
+        "tamano_cm": _numero(fila["tamano_cm"]),
+        "color": fila["color"],
+        "descripcion": fila["descripcion"] or fila["prompt_utilizado"],
+        "imagen_diseno": fila["imagen_diseno"] or imagen_ia,
+        "notas": fila["notas_adicionales"],
+        "motivo_reagenda": fila["motivo_reagenda"],
+    }
+
+
+def _leer_cita(cursor, cita_id) -> dict:
+    cursor.execute(SELECT_CITA + " WHERE c.id = %s;", (cita_id,))
+    return _cita(cursor.fetchone())
+
+
+def _cita_del_tatuador_para_cambiar(cursor, cita_id: str, tatuador: dict) -> dict:
+    """Cita activa y futura del tatuador de la sesión, bloqueada para modificarla."""
+    cursor.execute("SELECT tatuador_id, fecha_cita, horas_duracion, estado FROM citas WHERE id = %s FOR UPDATE;", (cita_id,))
+    cita = cursor.fetchone()
+    if not cita:
+        raise HTTPException(status_code=404, detail="La cita no existe.")
+    if str(cita["tatuador_id"]) != tatuador["id"]:
+        raise HTTPException(status_code=403, detail="Solo el tatuador asignado puede cambiar esta cita.")
+    if str(cita["estado"]).lower() not in ESTADOS_ACTIVOS:
+        raise HTTPException(status_code=409, detail=f"La cita está '{cita['estado']}' y ya no se puede cambiar.")
+    if a_hora_estudio(cita["fecha_cita"]) <= ahora_estudio():
+        raise HTTPException(status_code=409, detail="Esa cita ya pasó.")
+    return cita
+
+
+@router.post("/agendar", status_code=201)
 def agendar_cita(pedido: PeticionAgendarCita, cliente: dict = Depends(requiere_rol("cliente"))):
     """
     Registra la cita solo si el horario está libre en la agenda del tatuador elegido.
     Responde 409 si se cruza con otra cita pendiente, confirmada o reagendada.
+    El precio sale de la tarifa base del tatuador y la duración del tamaño del tatuaje.
     """
     fecha_validada = _validar_fecha_futura(pedido.fecha_cita)
-    cotizacion = calcular_precio_y_tiempo(pedido.ancho_cm, pedido.alto_cm, pedido.complejidad)
-    horas = cotizacion["horas_estimadas_sesion"]
+    tatuador_id = _id_valido(pedido.tatuador_id, "El tatuador seleccionado no existe.")
+    diseno_id = _id_valido(pedido.diseno_id, "El diseño no existe.") if pedido.diseno_id else None
+    horas = duracion_cita_horas(pedido.tamano_cm)
+    imagen = pedido.imagen_diseno
+    if imagen and not imagen.startswith("data:"):
+        # Se descarga antes de abrir la transacción para no bloquear la agenda mientras tanto.
+        # Si falla, se guarda la URL: el tatuador aún puede verla mientras el generador la sirva.
+        imagen = copiar_imagen_ia(imagen) or imagen
 
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT id FROM disenos_ia WHERE id = %s;", (pedido.diseno_id,))
-        if not cursor.fetchone():
-            raise HTTPException(status_code=404, detail="El diseno_id proporcionado no existe.")
-
-        cursor.execute("SELECT rol FROM usuarios WHERE id = %s;", (pedido.tatuador_id,))
-        tatuador = cursor.fetchone()
-        if not tatuador or str(tatuador["rol"]).lower() != "tatuador":
-            raise HTTPException(status_code=404, detail="El tatuador seleccionado no existe.")
-
-        _bloquear_agenda(cursor, pedido.tatuador_id)
-        choque = _buscar_choque(cursor, pedido.tatuador_id, fecha_validada, horas)
-        if choque:
-            raise _error_choque(choque)
+        if diseno_id:
+            cursor.execute("SELECT id FROM disenos_ia WHERE id = %s;", (diseno_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=404, detail="El diseño no existe.")
 
         cursor.execute(
             """
-            INSERT INTO citas (cliente_id, tatuador_id, diseno_id, fecha_cita, precio_pactado, horas_duracion, estado, notas_adicionales)
-            VALUES (%s, %s, %s, %s, %s, %s, 'pendiente', %s) RETURNING id;
+            SELECT u.rol, u.activo, u.email_verificado, COALESCE(p.tarifa_base, %s) AS tarifa_base
+            FROM usuarios u LEFT JOIN perfiles_tatuadores p ON p.usuario_id = u.id
+            WHERE u.id = %s;
+            """,
+            (TARIFA_BASE_POR_DEFECTO, tatuador_id),
+        )
+        tatuador = cursor.fetchone()
+        if not tatuador or str(tatuador["rol"]).lower() != "tatuador":
+            raise HTTPException(status_code=404, detail="El tatuador seleccionado no existe.")
+        if not (tatuador["activo"] and tatuador["email_verificado"]):
+            raise HTTPException(status_code=409, detail="Ese tatuador no está recibiendo citas por ahora. Elige otro.")
+
+        _bloquear_agenda(cursor, tatuador_id)
+        choque = _buscar_choque(cursor, tatuador_id, fecha_validada, horas)
+        if choque:
+            raise _error_choque(choque)
+
+        precio = cotizar_cita(pedido.estilo, pedido.tamano_cm, pedido.color, tatuador["tarifa_base"])
+        cursor.execute(
+            """
+            INSERT INTO citas (cliente_id, tatuador_id, diseno_id, fecha_cita, precio_pactado, horas_duracion, estado,
+                               estilo, zona_cuerpo, tamano_cm, color, descripcion, imagen_diseno, notas_adicionales)
+            VALUES (%s, %s, %s, %s, %s, %s, 'pendiente', %s, %s, %s, %s, %s, %s, %s) RETURNING id;
             """,
             (
-                cliente["id"],
-                pedido.tatuador_id,
-                pedido.diseno_id,
-                fecha_validada,
-                cotizacion["precio_sugerido_final"],
-                horas,
-                pedido.notas_adicionales,
+                cliente["id"], tatuador_id, diseno_id, fecha_validada, precio, horas,
+                pedido.estilo, pedido.zona_cuerpo.strip(), pedido.tamano_cm, pedido.color,
+                pedido.descripcion, imagen, pedido.notas_adicionales,
             ),
         )
-        nueva_cita_id = cursor.fetchone()["id"]
+        cita = _leer_cita(cursor, cursor.fetchone()["id"])
         conn.commit()
-
-        return {
-            "status": "success",
-            "mensaje": "¡Cita agendada con éxito y cotización guardada!",
-            "cita_id": nueva_cita_id,
-            "agenda_confirmada": {
-                "cliente_id": cliente["id"],
-                "tatuador_id": pedido.tatuador_id,
-                "fecha_reserva": pedido.fecha_cita,
-                "horas_bloqueadas": horas,
-                "notas_adicionales": pedido.notas_adicionales,
-            },
-            "detalles_financieros": {
-                "precio_guardado": cotizacion["precio_sugerido_final"],
-                "moneda": "MXN",
-            },
-        }
+        return {"status": "success", "mensaje": "Cita agendada. El tatuador ya puede verla en su agenda.", "cita": cita}
     except HTTPException:
         conn.rollback()
         raise
-    except Exception as e:
-        conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Error al registrar en BD: {str(e)}")
     finally:
         cursor.close()
         conn.close()
@@ -175,12 +293,11 @@ def agenda_del_tatuador(tatuador_id: str, fecha: str | None = None, _: dict = De
     """
     Horarios ocupados del tatuador (citas activas), para que el frontend marque qué horas no
     están disponibles. Con ?fecha=YYYY-MM-DD devuelve solo ese día.
-    Solo expone inicio, fin y estado: no datos del cliente.
+    Solo expone inicio, duración y estado: no datos del cliente.
     """
+    tatuador_id = _id_valido(tatuador_id, "El tatuador no existe.")
     query = """
-        SELECT id AS cita_id, fecha_cita AS inicio,
-               fecha_cita + (horas_duracion * INTERVAL '1 hour') AS fin,
-               horas_duracion, estado
+        SELECT id, fecha_cita, horas_duracion, estado
         FROM citas
         WHERE tatuador_id = %s AND LOWER(estado) IN %s
     """
@@ -199,7 +316,16 @@ def agenda_del_tatuador(tatuador_id: str, fecha: str | None = None, _: dict = De
     cursor = conn.cursor()
     try:
         cursor.execute(query, params)
-        ocupados = cursor.fetchall()
+        ocupados = [
+            {
+                "cita_id": str(f["id"]),
+                "fecha": a_hora_estudio(f["fecha_cita"]).strftime("%Y-%m-%d"),
+                "hora": a_hora_estudio(f["fecha_cita"]).strftime("%H:%M"),
+                "duracion_horas": float(f["horas_duracion"]),
+                "estado": str(f["estado"]).lower(),
+            }
+            for f in cursor.fetchall()
+        ]
     finally:
         cursor.close()
         conn.close()
@@ -213,13 +339,11 @@ def cancelar_cita(cita_id: str, peticion: PeticionCancelarCita, cliente: dict = 
     El cliente cancela su propia cita. Solo se pueden cancelar citas activas y futuras.
     Al quedar 'cancelada', el horario vuelve a estar libre en la agenda del tatuador.
     """
+    cita_id = _id_valido(cita_id, "La cita no existe.")
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute(
-            "SELECT cliente_id, estado, fecha_cita FROM citas WHERE id = %s FOR UPDATE;",
-            (cita_id,),
-        )
+        cursor.execute("SELECT cliente_id, estado, fecha_cita FROM citas WHERE id = %s FOR UPDATE;", (cita_id,))
         cita = cursor.fetchone()
         if not cita:
             raise HTTPException(status_code=404, detail="La cita no existe.")
@@ -241,14 +365,34 @@ def cancelar_cita(cita_id: str, peticion: PeticionCancelarCita, cliente: dict = 
             """,
             (notas, notas, cita_id),
         )
+        actualizada = _leer_cita(cursor, cita_id)
         conn.commit()
-        return {"status": "success", "mensaje": "Cita cancelada. El horario quedó libre.", "cita_id": cita_id, "estado": "cancelada"}
+        return {"status": "success", "mensaje": "Cita cancelada. El horario quedó libre.", "cita": actualizada}
     except HTTPException:
         conn.rollback()
         raise
-    except Exception as e:
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@router.patch("/{cita_id}/estado")
+def cambiar_estado_cita(cita_id: str, peticion: PeticionEstadoCita, tatuador: dict = Depends(requiere_rol("tatuador"))):
+    """El tatuador confirma o rechaza una de sus citas. Rechazarla libera el horario."""
+    cita_id = _id_valido(cita_id, "La cita no existe.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cita = _cita_del_tatuador_para_cambiar(cursor, cita_id, tatuador)
+        if str(cita["estado"]).lower() == peticion.estado:
+            raise HTTPException(status_code=409, detail=f"La cita ya está {peticion.estado}.")
+        cursor.execute("UPDATE citas SET estado = %s WHERE id = %s;", (peticion.estado, cita_id))
+        actualizada = _leer_cita(cursor, cita_id)
+        conn.commit()
+        return {"status": "success", "mensaje": f"Cita {peticion.estado}.", "cita": actualizada}
+    except HTTPException:
         conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Error al cancelar la cita: {str(e)}")
+        raise
     finally:
         cursor.close()
         conn.close()
@@ -260,79 +404,111 @@ def reagendar_cita(cita_id: str, peticion: PeticionReagendarCita, tatuador: dict
     El tatuador mueve una de sus citas a otra fecha y hora. La nueva fecha debe estar libre
     en su agenda (sin contar la propia cita). La cita queda en estado 'reagendada'.
     """
+    cita_id = _id_valido(cita_id, "La cita no existe.")
     nueva_fecha = _validar_fecha_futura(peticion.nueva_fecha)
+    motivo = (peticion.motivo or "").strip() or None
 
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
         _bloquear_agenda(cursor, tatuador["id"])
-        cursor.execute("SELECT tatuador_id, horas_duracion, estado FROM citas WHERE id = %s FOR UPDATE;", (cita_id,))
-        cita = cursor.fetchone()
-        if not cita:
-            raise HTTPException(status_code=404, detail="La cita no existe.")
-        if str(cita["tatuador_id"]) != tatuador["id"]:
-            raise HTTPException(status_code=403, detail="Solo el tatuador asignado puede reagendar esta cita.")
-        if str(cita["estado"]).lower() not in ESTADOS_ACTIVOS:
-            raise HTTPException(status_code=409, detail=f"La cita está '{cita['estado']}' y no se puede reagendar.")
-
+        cita = _cita_del_tatuador_para_cambiar(cursor, cita_id, tatuador)
         choque = _buscar_choque(cursor, tatuador["id"], nueva_fecha, cita["horas_duracion"], excluir_cita_id=cita_id)
         if choque:
             raise _error_choque(choque)
 
-        notas = f"Reagendada por el tatuador: {peticion.motivo}" if peticion.motivo else None
         cursor.execute(
-            """
-            UPDATE citas
-            SET fecha_cita = %s,
-                estado = 'reagendada',
-                notas_adicionales = CASE WHEN %s::text IS NULL THEN notas_adicionales
-                                         ELSE CONCAT_WS(E'\\n', notas_adicionales, %s::text) END
-            WHERE id = %s;
-            """,
-            (nueva_fecha, notas, notas, cita_id),
+            "UPDATE citas SET fecha_cita = %s, estado = 'reagendada', motivo_reagenda = %s WHERE id = %s;",
+            (nueva_fecha, motivo, cita_id),
         )
+        actualizada = _leer_cita(cursor, cita_id)
         conn.commit()
-        return {
-            "status": "success",
-            "mensaje": "Cita reagendada.",
-            "cita_id": cita_id,
-            "nueva_fecha": peticion.nueva_fecha,
-            "estado": "reagendada",
-        }
+        return {"status": "success", "mensaje": "Cita reagendada.", "cita": actualizada}
     except HTTPException:
         conn.rollback()
         raise
-    except Exception as e:
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@router.get("/tatuador/{tatuador_id}/pendientes")
+def citas_pendientes_del_tatuador(tatuador_id: str, _: dict = Depends(requiere_rol("admin"))):
+    """Citas activas y futuras de un tatuador, para que el administrador las reasigne."""
+    tatuador_id = _id_valido(tatuador_id, "El tatuador no existe.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            SELECT_CITA + " WHERE c.tatuador_id = %s AND LOWER(c.estado) IN %s AND c.fecha_cita > %s ORDER BY c.fecha_cita;",
+            (tatuador_id, ESTADOS_ACTIVOS, ahora_estudio()),
+        )
+        citas = [_cita(f) for f in cursor.fetchall()]
+    finally:
+        cursor.close()
+        conn.close()
+    return {"status": "success", "total": len(citas), "citas": citas}
+
+
+@router.patch("/{cita_id}/reasignar")
+def reasignar_cita(cita_id: str, peticion: PeticionReasignarCita, _: dict = Depends(requiere_rol("admin"))):
+    """
+    El administrador pasa una cita activa y futura a otro tatuador activo, si tiene libre ese horario.
+    Conserva fecha y precio; queda 'pendiente' para que el nuevo tatuador la confirme.
+    """
+    cita_id = _id_valido(cita_id, "La cita no existe.")
+    nuevo_id = _id_valido(peticion.tatuador_id, "El tatuador seleccionado no existe.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT rol, activo, email_verificado, nombre FROM usuarios WHERE id = %s;", (nuevo_id,)
+        )
+        nuevo = cursor.fetchone()
+        if not nuevo or nuevo["rol"] != "tatuador":
+            raise HTTPException(status_code=404, detail="El tatuador seleccionado no existe.")
+        if not (nuevo["activo"] and nuevo["email_verificado"]):
+            raise HTTPException(status_code=409, detail=f"{nuevo['nombre']} no está activo. Elige otro tatuador.")
+
+        _bloquear_agenda(cursor, nuevo_id)
+        cursor.execute("SELECT tatuador_id, fecha_cita, horas_duracion, estado FROM citas WHERE id = %s FOR UPDATE;", (cita_id,))
+        cita = cursor.fetchone()
+        if not cita:
+            raise HTTPException(status_code=404, detail="La cita no existe.")
+        if str(cita["tatuador_id"]) == nuevo_id:
+            raise HTTPException(status_code=409, detail="La cita ya es de ese tatuador.")
+        if str(cita["estado"]).lower() not in ESTADOS_ACTIVOS or a_hora_estudio(cita["fecha_cita"]) <= ahora_estudio():
+            raise HTTPException(status_code=409, detail="Solo se reasignan citas activas que aún no pasan.")
+
+        choque = _buscar_choque(cursor, nuevo_id, cita["fecha_cita"], cita["horas_duracion"])
+        if choque:
+            raise HTTPException(status_code=409, detail=f"{nuevo['nombre']} ya tiene una cita a esa hora. Elige otro tatuador.")
+
+        cursor.execute("UPDATE citas SET tatuador_id = %s, estado = 'pendiente' WHERE id = %s;", (nuevo_id, cita_id))
+        actualizada = _leer_cita(cursor, cita_id)
+        conn.commit()
+        return {"status": "success", "mensaje": f"Cita reasignada a {nuevo['nombre']}.", "cita": actualizada}
+    except HTTPException:
         conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Error al reagendar la cita: {str(e)}")
+        raise
     finally:
         cursor.close()
         conn.close()
 
 
 @router.get("/")
-def obtener_citas_combinadas(usuario: dict = Depends(usuario_actual)):
+def mis_citas(usuario: dict = Depends(usuario_actual)):
     """
-    Citas de la sesión actual combinadas con los datos del diseño de la IA, el precio pactado y las
-    horas de duración. Un cliente ve solo sus citas; un tatuador, solo las de su agenda.
-    URL en Postman: GET http://127.0.0.1:8000/citas/  (con el encabezado Authorization: Bearer <token>)
+    Citas de la sesión actual, en orden cronológico. Un cliente ve solo las suyas; un tatuador,
+    solo las de su agenda.
     """
+    columna = "c.tatuador_id" if usuario["rol"] == "tatuador" else "c.cliente_id"
     conn = get_db_connection()
     cursor = conn.cursor()
-
-    columna = "c.tatuador_id" if usuario["rol"] == "tatuador" else "c.cliente_id"
-    query = f"""
-        SELECT c.id as cita_id, c.cliente_id, c.tatuador_id, c.fecha_cita, c.precio_pactado, c.horas_duracion, c.estado, c.notas_adicionales,
-               d.prompt_utilizado, d.s3_url_imagen as url_diseno_ia
-        FROM citas c
-        LEFT JOIN disenos_ia d ON c.diseno_id = d.id
-        WHERE {columna}::text = %s
-        ORDER BY c.fecha_cita ASC;
-    """
-    cursor.execute(query, (usuario["id"],))
-    agenda = cursor.fetchall()
-
-    cursor.close()
-    conn.close()
-
-    return {"status": "success", "total_citas": len(agenda), "citas_combinadas": agenda}
+    try:
+        cursor.execute(SELECT_CITA + f" WHERE {columna} = %s ORDER BY c.fecha_cita ASC;", (usuario["id"],))
+        citas = [_cita(f) for f in cursor.fetchall()]
+    finally:
+        cursor.close()
+        conn.close()
+    return {"status": "success", "total": len(citas), "citas": citas}

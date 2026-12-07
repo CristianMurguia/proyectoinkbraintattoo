@@ -1,7 +1,7 @@
 // Reglas de agenda del lado del cliente. Son las mismas que aplica el backend en routers/citas.py:
 // una cita ocupa al tatuador desde su hora de inicio durante `duracion_horas`, y dos citas chocan
 // si una empieza antes de que la otra termine. Las citas canceladas o rechazadas liberan el horario.
-import { HORARIOS } from '../data/demo';
+import { HORARIOS } from '../data/opciones';
 
 export const ESTADOS_ACTIVOS = ['pendiente', 'confirmada', 'reagendada'];
 export const DURACION_POR_DEFECTO = 2;
@@ -9,8 +9,8 @@ export const DURACION_POR_DEFECTO = 2;
 export const esActiva = (cita) => ESTADOS_ACTIVOS.includes(String(cita.estado || '').toLowerCase());
 
 // Duración estimada de la sesión según el tamaño (cm): 1 h base + 1 h por cada 10 cm,
-// redondeada a media hora y con tope de 6 h. Es una estimación para la demo: cuando el frontend
-// use la API, la duración real la calcula services/cotizador.py.
+// redondeada a media hora y con tope de 6 h. Es la misma regla que duracion_cita_horas en
+// services/cotizador.py, que es la que guarda la cita.
 export function estimarDuracionHoras(tamanoCm) {
   const horas = 1 + Number(tamanoCm || 0) / 10;
   return Math.min(6, Math.max(1, Math.round(horas * 2) / 2));

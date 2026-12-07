@@ -1,131 +1,111 @@
 # routers/pagos.py
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+
 from database import get_db_connection
-from datetime import datetime
+from services.seguridad import requiere_rol, usuario_actual
 
 router = APIRouter(
     prefix="/pagos",
-    tags=["Módulo de Pagos y Facturación"]
+    tags=["Módulo de Pagos y Facturación"],
+    dependencies=[Depends(usuario_actual)],
 )
 
-# --- MODELO DE DATOS ---
+
 class PeticionRegistrarPago(BaseModel):
     cita_id: str
     monto_total: float
     monto_anticipo: float
-    estado_pago: str      
-    metodo_pago: str      
+    estado_pago: str
+    metodo_pago: str
 
-# --- ENDPOINTS ---
+
+def _cita_permitida(cursor, cita_id: str, usuario: dict, puede_cliente: bool) -> dict:
+    """La cita, si la sesión participa en ella (tatuador asignado, su cliente si se permite, o el administrador)."""
+    cursor.execute("SELECT id, cliente_id, tatuador_id FROM citas WHERE id::text = %s;", (cita_id,))
+    cita = cursor.fetchone()
+    if not cita:
+        raise HTTPException(status_code=404, detail="La cita especificada no existe.")
+    participa = (
+        usuario["rol"] == "admin"
+        or str(cita["tatuador_id"]) == usuario["id"]
+        or (puede_cliente and str(cita["cliente_id"]) == usuario["id"])
+    )
+    if not participa:
+        raise HTTPException(status_code=403, detail="No tienes acceso a los pagos de esta cita.")
+    return cita
+
 
 @router.post("/registrar")
-def registrar_pago(peticion: PeticionRegistrarPago):
-    # --- 1. VALIDACIONES DE INTEGRIDAD FINANCIERA (ANTI-NEGATIVOS) ---
+def registrar_pago(peticion: PeticionRegistrarPago, usuario: dict = Depends(requiere_rol("tatuador", "admin"))):
+    """Lo registra el tatuador de la cita o el administrador. Al pagarse, la cita queda confirmada."""
     if peticion.monto_total <= 0:
         raise HTTPException(status_code=400, detail="El monto total del tatuaje debe ser mayor a cero.")
-        
     if peticion.monto_anticipo < 0:
         raise HTTPException(status_code=400, detail="El monto del anticipo no puede ser un número negativo.")
-        
     if peticion.monto_anticipo > peticion.monto_total:
-        raise HTTPException(status_code=400, detail="Fraude detectado: El anticipo no puede ser mayor que el monto total.")
-    
+        raise HTTPException(status_code=400, detail="El anticipo no puede ser mayor que el monto total.")
+
     conn = get_db_connection()
     cursor = conn.cursor()
-    
     try:
-        # --- 2. VALIDACIÓN: BLOQUEO DE PAGOS DUPLICADOS PARA UNA MISMA CITA ---
-        cursor.execute("SELECT id FROM pagos WHERE cita_id = %s;", (peticion.cita_id,))
-        pago_existente = cursor.fetchone()
-        
-        if pago_existente:
+        cita = _cita_permitida(cursor, peticion.cita_id, usuario, puede_cliente=False)
+
+        cursor.execute("SELECT id FROM pagos WHERE cita_id = %s;", (cita["id"],))
+        if cursor.fetchone():
             raise HTTPException(
-                status_code=400, 
-                detail="Error: Ya existe un registro de pago/anticipo para esta cita. No se permiten duplicados."
+                status_code=400,
+                detail="Ya existe un registro de pago/anticipo para esta cita. No se permiten duplicados.",
             )
 
-        # --- 3. VALIDAR QUE LA CITA EXISTA EN EL SISTEMA ---
-        cursor.execute("SELECT id FROM citas WHERE id = %s;", (peticion.cita_id,))
-        cita = cursor.fetchone()
-        
-        if not cita:
-            raise HTTPException(status_code=404, detail="La cita especificada no existe.")
-            
-        # --- 4. CAPTURAR FECHA Y HORA ACTUAL ---
-        fecha_actual = datetime.now()
-            
-        # --- 5. INSERTAR EL REGISTRO EN LA TABLA PAGOS ---
-        query_pago = """
-            INSERT INTO pagos (cita_id, monto_total, monto_anticipo, estado_pago, metodo_pago, fecha_pago)
-            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id, fecha_pago;
-        """
-        cursor.execute(query_pago, (
-            peticion.cita_id,
-            peticion.monto_total,
-            peticion.monto_anticipo,
-            peticion.estado_pago,
-            peticion.metodo_pago,
-            fecha_actual
-        ))
+        cursor.execute(
+            """
+            INSERT INTO pagos (cita_id, monto_total, monto_anticipo, estado_pago, metodo_pago)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id, fecha_pago;
+            """,
+            (cita["id"], peticion.monto_total, peticion.monto_anticipo, peticion.estado_pago, peticion.metodo_pago),
+        )
         nuevo_pago = cursor.fetchone()
-
-        # --- 6. ACTUALIZAR EL ESTADO DE LA CITA AUTOMÁTICAMENTE ---
-        query_actualizar_cita = """
-            UPDATE citas 
-            SET estado = 'confirmada' 
-            WHERE id = %s;
-        """
-        cursor.execute(query_actualizar_cita, (peticion.cita_id,))
-        
-        # Si todo marchó bien en ambos pasos, confirmamos la transacción
+        cursor.execute("UPDATE citas SET estado = 'confirmada' WHERE id = %s;", (cita["id"],))
         conn.commit()
 
         return {
             "status": "success",
             "mensaje": "¡Pago registrado y cita confirmada exitosamente!",
             "detalle_pago": {
-                "pago_id": nuevo_pago['id'],
+                "pago_id": nuevo_pago["id"],
                 "cita_id": peticion.cita_id,
                 "monto_total": peticion.monto_total,
                 "monto_anticipo": peticion.monto_anticipo,
                 "estado_pago": peticion.estado_pago,
                 "metodo_pago": peticion.metodo_pago,
-                "fecha_pago": nuevo_pago['fecha_pago']
-            }
+                "fecha_pago": nuevo_pago["fecha_pago"],
+            },
         }
-
-    except HTTPException as http_err:
-        # Si es un error controlado por nosotros (como el duplicado), relanzarlo directamente
+    except HTTPException:
         conn.rollback()
-        raise http_err
-    except Exception as e:
-        # Si es un colapso de la base de datos, hacer rollback e informar
-        conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Error en la transacción: {str(e)}")
+        raise
     finally:
         cursor.close()
         conn.close()
 
 
 @router.get("/{cita_id}")
-def obtener_pagos_por_cita(cita_id: str):
-    """
-    Devuelve todo el historial de pagos asociados a una cita.
-    """
+def obtener_pagos_por_cita(cita_id: str, usuario: dict = Depends(usuario_actual)):
+    """Historial de pagos de una cita: lo ven su cliente, su tatuador y el administrador."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    
-    query = """
-        SELECT id, monto_total, monto_anticipo, estado_pago, metodo_pago, fecha_pago 
-        FROM pagos 
-        WHERE cita_id = %s
-        ORDER BY fecha_pago DESC;
-    """
-    cursor.execute(query, (cita_id,))
-    historial_pagos = cursor.fetchall()
-    
-    cursor.close()
-    conn.close()
-    
-    return {"status": "success", "total_registros": len(historial_pagos), "pagos": historial_pagos}
+    try:
+        cita = _cita_permitida(cursor, cita_id, usuario, puede_cliente=True)
+        cursor.execute(
+            """
+            SELECT id, monto_total, monto_anticipo, estado_pago, metodo_pago, fecha_pago
+            FROM pagos WHERE cita_id = %s ORDER BY fecha_pago DESC;
+            """,
+            (cita["id"],),
+        )
+        historial = cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+    return {"status": "success", "total_registros": len(historial), "pagos": historial}

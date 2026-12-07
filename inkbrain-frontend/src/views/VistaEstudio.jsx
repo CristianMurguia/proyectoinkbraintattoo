@@ -1,6 +1,6 @@
 import { Button, Card, Col, Form, Row, Spinner } from 'react-bootstrap';
-import { Calendar, Check, Star, Upload, Wand2 } from 'lucide-react';
-import { ARTISTS, ANTICIPO_MXN, ESTILOS, TINTAS, ZONAS } from '../data/demo';
+import { Calendar, Check, Upload, Wand2 } from 'lucide-react';
+import { ESTILOS, TINTAS, ZONAS } from '../data/opciones';
 import { formatMXN } from '../lib/format';
 import { Avatar, ChipGroup, PageHeader, SegmentedControl } from '../components/ui';
 import { DesignPreview } from '../components/cards';
@@ -24,12 +24,13 @@ export default function VistaEstudio({
   quoteParams,
   onQuoteParamsChange,
   cotizacion,
+  tatuadores, // los dados de alta por el administrador (null mientras cargan)
+  artista, // el elegido, o null si no hay ninguno disponible
   onGenerate,
   onGoToBooking,
 }) {
   const set = (campo, valor) => onQuoteParamsChange({ ...quoteParams, [campo]: valor });
   const pct = ((quoteParams.tamano - TAMANO_MIN) / (TAMANO_MAX - TAMANO_MIN)) * 100;
-  const artista = ARTISTS.find((a) => a.id === Number(quoteParams.tatuador_id)) || ARTISTS[0];
   const tinta = TINTAS.find((t) => t.value === quoteParams.color)?.label;
 
   return (
@@ -147,36 +148,44 @@ export default function VistaEstudio({
 
                 <fieldset>
                   <legend className="form-label">Tatuador</legend>
-                  <div className="option-list">
-                    {ARTISTS.map((a) => (
-                      <div key={a.id}>
-                        <input
-                          type="radio"
-                          className="option-input visually-hidden"
-                          id={`artista-${a.id}`}
-                          name="artista"
-                          value={a.id}
-                          checked={Number(quoteParams.tatuador_id) === a.id}
-                          onChange={() => set('tatuador_id', a.id)}
-                        />
-                        <label className="option-card" htmlFor={`artista-${a.id}`}>
-                          <Avatar src={a.avatar} nombre={a.nombre} size={44} />
-                          <span className="min-w-0">
-                            <span className="t-headline d-block">{a.nombre}</span>
-                            <span className="t-footnote text-label-2 d-flex flex-wrap gap-2">
-                              <span>{a.especialidad}</span>
-                              <span className="d-inline-flex align-items-center gap-1 tnum">
-                                <Star size={12} fill="currentColor" aria-hidden="true" />
-                                <span className="visually-hidden">Calificación</span>
-                                {a.rating.toFixed(1)}
+                  {tatuadores === null && (
+                    <p className="t-subhead text-label-2 d-flex align-items-center gap-2 mb-0" role="status">
+                      <Spinner animation="border" size="sm" aria-hidden="true" /> Cargando tatuadores…
+                    </p>
+                  )}
+                  {tatuadores?.length === 0 && (
+                    <p className="t-subhead text-label-2 inset-group py-3 mb-0">
+                      Por ahora no hay tatuadores disponibles. Vuelve pronto para agendar tu cita.
+                    </p>
+                  )}
+                  {tatuadores?.length > 0 && (
+                    <div className="option-list">
+                      {tatuadores.map((a) => (
+                        <div key={a.id}>
+                          <input
+                            type="radio"
+                            className="option-input visually-hidden"
+                            id={`artista-${a.id}`}
+                            name="artista"
+                            value={a.id}
+                            checked={artista?.id === a.id}
+                            onChange={() => set('tatuador_id', a.id)}
+                          />
+                          <label className="option-card" htmlFor={`artista-${a.id}`}>
+                            <Avatar nombre={a.nombre} size={44} />
+                            <span className="min-w-0">
+                              <span className="t-headline d-block">{a.nombre}</span>
+                              <span className="t-footnote text-label-2 d-flex flex-wrap gap-2">
+                                {a.especialidad && <span>{a.especialidad}</span>}
+                                <span className="tnum">Tarifa base {formatMXN(a.tarifaBase, { conMoneda: false })}</span>
                               </span>
                             </span>
-                          </span>
-                          <span className="option-check"><Check size={14} strokeWidth={3} aria-hidden="true" /></span>
-                        </label>
-                      </div>
-                    ))}
-                  </div>
+                            <span className="option-check"><Check size={14} strokeWidth={3} aria-hidden="true" /></span>
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </fieldset>
 
                 <div className="d-grid gap-2">
@@ -222,14 +231,14 @@ export default function VistaEstudio({
                   <div><dt>Zona</dt><dd>{quoteParams.zona}</dd></div>
                   <div><dt>Tamaño</dt><dd className="tnum">{quoteParams.tamano} cm</dd></div>
                   <div><dt>Tinta</dt><dd>{tinta}</dd></div>
-                  <div><dt>Tatuador</dt><dd>{artista.nombre}</dd></div>
+                  <div><dt>Tatuador</dt><dd>{artista?.nombre ?? 'Sin tatuadores disponibles'}</dd></div>
                 </dl>
 
-                <Button variant="tinted" size="lg" onClick={onGoToBooking} className="d-inline-flex align-items-center justify-content-center gap-2">
+                <Button variant="tinted" size="lg" onClick={onGoToBooking} disabled={!artista} className="d-inline-flex align-items-center justify-content-center gap-2">
                   <Calendar size={20} aria-hidden="true" /> Agendar cita
                 </Button>
                 <p className="t-footnote text-label-2 text-center mb-0">
-                  Anticipo para apartar: {formatMXN(ANTICIPO_MXN)}. El precio final lo confirma el tatuador.
+                  El precio final lo confirma el tatuador.
                 </p>
               </Card.Body>
             </Card>
