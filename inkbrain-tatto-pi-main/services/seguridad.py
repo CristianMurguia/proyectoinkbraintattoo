@@ -17,6 +17,22 @@ from database import get_db_connection
 JWT_ALGORITMO = "HS256"
 HORAS_SESION = int(os.getenv("HORAS_SESION", "8"))
 HORAS_VALIDEZ_ENLACE = 24  # Se aplica en SQL (NOW() + INTERVAL) para usar el reloj de la BD
+HORAS_VALIDEZ_INVITACION = 72
+
+NOMBRES_ROL = {"cliente": "clientes", "tatuador": "tatuadores", "admin": "el administrador"}
+
+
+def error_con_codigo(status: int, codigo: str, mensaje: str) -> HTTPException:
+    """Error que el frontend distingue por 'codigo' (p. ej. correo sin confirmar vs. cuenta dada de baja)."""
+    return HTTPException(status_code=status, detail={"codigo": codigo, "mensaje": mensaje})
+
+
+def correo_sin_confirmar() -> HTTPException:
+    return error_con_codigo(403, "correo_sin_confirmar", "Confirma tu correo para entrar. Revisa tu bandeja de entrada o pide un enlace nuevo.")
+
+
+def cuenta_de_baja() -> HTTPException:
+    return error_con_codigo(403, "cuenta_de_baja", "Tu cuenta fue dada de baja. Si crees que es un error, contacta al estudio.")
 
 # Las citas se guardan con la hora local del estudio (sin zona). Para saber si una fecha ya pasó
 # se compara contra la hora actual en esa zona, sin depender de la zona del servidor (Render usa UTC).
@@ -41,7 +57,23 @@ if not JWT_SECRET:
     print("AVISO: JWT_SECRET no está definido; se generó uno temporal. Defínelo en el archivo .env.")
 
 
-# --- CONTRASEÑAS ---
+def validar_contrasena(valor: str) -> str:
+    """Reglas para contraseñas nuevas (registro y activación de invitaciones)."""
+    if len(valor) < 8:
+        raise ValueError("La contraseña debe tener al menos 8 caracteres.")
+    # bcrypt solo usa los primeros 72 bytes
+    if len(valor.encode("utf-8")) > 72:
+        raise ValueError("La contraseña es demasiado larga (máximo 72 caracteres).")
+    if valor.isdigit() or valor.isalpha():
+        raise ValueError("La contraseña debe combinar letras y números.")
+    return valor
+
+
+def contrasena_inutilizable() -> str:
+    """Hash de una contraseña aleatoria que nadie conoce: para cuentas invitadas que aún no eligen la suya."""
+    return hashear_contrasena(secrets.token_urlsafe(32))
+
+
 def hashear_contrasena(contrasena: str) -> str:
     return bcrypt.hashpw(contrasena.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
@@ -62,7 +94,6 @@ def verificar_contrasena(contrasena: str, guardada: str | None) -> tuple[bool, b
     return correcta, correcta
 
 
-# --- ENLACES DE VERIFICACIÓN ---
 def nuevo_token_verificacion() -> tuple[str, str]:
     """Token para el enlace del correo. En la BD solo se guarda su hash."""
     token = secrets.token_urlsafe(32)
@@ -73,7 +104,6 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-# --- SESIONES ---
 def crear_token_sesion(usuario: dict) -> str:
     ahora = datetime.now(timezone.utc)
     datos = {
@@ -106,7 +136,7 @@ _NO_AUTORIZADO = HTTPException(
 def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
     """
     Dependencia para endpoints protegidos: valida el token y vuelve a leer al usuario de la BD,
-    así una cuenta borrada o sin correo confirmado deja de tener acceso aunque su token siga vigente.
+    así una cuenta borrada, dada de baja o sin correo confirmado deja de tener acceso aunque su token siga vigente.
     """
     if not credenciales:
         raise _NO_AUTORIZADO
@@ -119,7 +149,7 @@ def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(_
     cursor = conn.cursor()
     try:
         cursor.execute(
-            "SELECT id, nombre, email, rol, email_verificado FROM usuarios WHERE id::text = %s;",
+            "SELECT id, nombre, email, rol, email_verificado, activo FROM usuarios WHERE id::text = %s;",
             (datos.get("sub"),),
         )
         usuario = cursor.fetchone()
@@ -129,14 +159,17 @@ def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(_
 
     if not usuario:
         raise _NO_AUTORIZADO
+    if not usuario["activo"]:
+        raise cuenta_de_baja()
     if not usuario["email_verificado"]:
-        raise HTTPException(status_code=403, detail="Confirma tu correo para continuar.")
+        raise correo_sin_confirmar()
     return usuario_publico(usuario)
 
 
-def requiere_rol(rol: str):
+def requiere_rol(*roles: str):
     def dependencia(usuario: dict = Depends(usuario_actual)) -> dict:
-        if usuario["rol"] != rol:
-            raise HTTPException(status_code=403, detail=f"Esta acción es solo para cuentas de {rol}.")
+        if usuario["rol"] not in roles:
+            nombres = " o ".join(NOMBRES_ROL.get(r, r) for r in roles)
+            raise HTTPException(status_code=403, detail=f"Esta sección es solo para {nombres}.")
         return usuario
     return dependencia

@@ -1,125 +1,108 @@
 # routers/gamificacion_puntos.py
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
 from database import get_db_connection
-from datetime import datetime
+from services.seguridad import requiere_rol, usuario_actual
 
 router = APIRouter(
     prefix="/gamificacion",
-    tags=["Módulo de Gamificación y Puntos"]
+    tags=["Módulo de Gamificación y Puntos"],
+    dependencies=[Depends(usuario_actual)],
 )
 
-# --- MODELO DE DATOS ---
+
 class PeticionSumarPuntos(BaseModel):
     usuario_id: str
-    puntos_a_sumar: int
+    puntos_a_sumar: int = Field(gt=0, description="Debe ser mayor a cero")
 
-# --- LÓGICA AUXILIAR PARA DETERMINAR EL NIVEL ---
+
 def calcular_nivel(total_puntos: int) -> str:
     if total_puntos < 500:
         return "Bronce"
-    elif total_puntos < 1500:
+    if total_puntos < 1500:
         return "Plata"
-    else:
-        return "Oro"
+    return "Oro"
 
-# --- ENDPOINTS ---
 
 @router.post("/sumar")
-def sumar_puntos_usuario(peticion: PeticionSumarPuntos):
-    # --- NUEVA VALIDACIÓN ANTI-NEGATIVOS ---
-    if peticion.puntos_a_sumar <= 0:
-        raise HTTPException(
-            status_code=400, 
-            detail="Operación inválida. Los puntos a sumar deben ser un número mayor a cero."
-        )
+def sumar_puntos_usuario(peticion: PeticionSumarPuntos, _: dict = Depends(requiere_rol("admin"))):
+    """Solo el administrador suma puntos: si no, cualquiera podría sumárselos a sí mismo."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    fecha_ahora = datetime.now()
-    
     try:
-        # 1. Validar que el usuario exista en el sistema
-        cursor.execute("SELECT id FROM usuarios WHERE id = %s;", (peticion.usuario_id,))
-        if not cursor.fetchone():
+        cursor.execute("SELECT id FROM usuarios WHERE id::text = %s;", (peticion.usuario_id,))
+        usuario = cursor.fetchone()
+        if not usuario:
             raise HTTPException(status_code=404, detail="El usuario especificado no existe.")
-            
-        # 2. Verificar si ya tiene un registro en la tabla de gamificación
+
+        # Suma sobre el valor guardado en una sola sentencia, para no perder puntos si llegan dos a la vez
         cursor.execute(
-            "SELECT puntos_acumulados FROM gamificacion_puntos WHERE usuario_id = %s;", 
-            (peticion.usuario_id,)
+            """
+            INSERT INTO gamificacion_puntos (usuario_id, puntos_acumulados)
+            VALUES (%s, %s)
+            ON CONFLICT (usuario_id) DO UPDATE
+                SET puntos_acumulados = gamificacion_puntos.puntos_acumulados + EXCLUDED.puntos_acumulados,
+                    ultima_actualizacion = NOW()
+            RETURNING puntos_acumulados, (xmax = 0) AS es_nuevo;
+            """,
+            (usuario["id"], peticion.puntos_a_sumar),
         )
-        registro_existente = cursor.fetchone()
-        
-        if registro_existente:
-            # CASO A: El usuario ya tiene historial, sumamos y actualizamos
-            puntos_actuales = registro_existente['puntos_acumulados']
-            nuevos_puntos_totales = puntos_actuales + peticion.puntos_a_sumar
-            nuevo_nivel = calcular_nivel(nuevos_puntos_totales)
-            
-            query_update = """
-                UPDATE gamificacion_puntos 
-                SET puntos_acumulados = %s, nivel_actual = %s, ultima_actualizacion = %s
-                WHERE usuario_id = %s;
-            """
-            cursor.execute(query_update, (nuevos_puntos_totales, nuevo_nivel, fecha_ahora, peticion.usuario_id))
-            mensaje_status = "Puntos acumulados actualizados con éxito."
-        else:
-            # CASO B: Es la primera vez que el usuario gana puntos, hacemos INSERT
-            nuevos_puntos_totales = peticion.puntos_a_sumar
-            nuevo_nivel = calcular_nivel(nuevos_puntos_totales)
-            
-            query_insert = """
-                INSERT INTO gamificacion_puntos (usuario_id, puntos_acumulados, nivel_actual, ultima_actualizacion)
-                VALUES (%s, %s, %s, %s);
-            """
-            cursor.execute(query_insert, (peticion.usuario_id, nuevos_puntos_totales, nuevo_nivel, fecha_ahora))
-            mensaje_status = "Primer registro de gamificación creado para este usuario."
-            
+        fila = cursor.fetchone()
+        nivel = calcular_nivel(fila["puntos_acumulados"])
+        cursor.execute(
+            "UPDATE gamificacion_puntos SET nivel_actual = %s WHERE usuario_id = %s RETURNING ultima_actualizacion;",
+            (nivel, usuario["id"]),
+        )
+        actualizado = cursor.fetchone()["ultima_actualizacion"]
         conn.commit()
-        
+
         return {
             "status": "success",
-            "mensaje": mensaje_status,
+            "mensaje": (
+                "Primer registro de gamificación creado para este usuario."
+                if fila["es_nuevo"] else "Puntos acumulados actualizados con éxito."
+            ),
             "gamificacion": {
                 "usuario_id": peticion.usuario_id,
-                "puntos_totales": nuevos_puntos_totales,
-                "nivel_actual": nuevo_nivel,
-                "ultima_actualizacion": fecha_ahora
-            }
+                "puntos_totales": fila["puntos_acumulados"],
+                "nivel_actual": nivel,
+                "ultima_actualizacion": actualizado,
+            },
         }
-        
-    except Exception as e:
+    except HTTPException:
         conn.rollback()
-        raise HTTPException(status_code=400, detail=f"Error en el módulo de gamificación: {str(e)}")
+        raise
     finally:
         cursor.close()
         conn.close()
 
 
 @router.get("/usuario/{usuario_id}")
-def obtener_puntos_usuario(usuario_id: str):
-    """
-    Consulta el estado actual de puntos y nivel de un cliente.
-    """
+def obtener_puntos_usuario(usuario_id: str, usuario: dict = Depends(usuario_actual)):
+    """Puntos y nivel de un usuario: los ve él mismo o el administrador."""
+    if usuario["rol"] != "admin" and usuario["id"] != usuario_id:
+        raise HTTPException(status_code=403, detail="Solo puedes consultar tus propios puntos.")
+
     conn = get_db_connection()
     cursor = conn.cursor()
-    
-    query = """
-        SELECT puntos_acumulados, nivel_actual, ultima_actualizacion 
-        FROM gamificacion_puntos 
-        WHERE usuario_id = %s;
-    """
-    cursor.execute(query, (usuario_id,))
-    resultado = cursor.fetchone()
-    
-    cursor.close()
-    conn.close()
-    
+    try:
+        cursor.execute(
+            """
+            SELECT puntos_acumulados, nivel_actual, ultima_actualizacion
+            FROM gamificacion_puntos WHERE usuario_id::text = %s;
+            """,
+            (usuario_id,),
+        )
+        resultado = cursor.fetchone()
+    finally:
+        cursor.close()
+        conn.close()
+
     if not resultado:
         return {
             "status": "success",
             "mensaje": "El usuario aún no cuenta con puntos acumulados.",
-            "gamificacion": {"puntos_acumulados": 0, "nivel_actual": "Bronce"}
+            "gamificacion": {"puntos_acumulados": 0, "nivel_actual": "Bronce"},
         }
-        
     return {"status": "success", "gamificacion": resultado}

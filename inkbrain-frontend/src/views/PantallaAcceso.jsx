@@ -1,30 +1,33 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Card, FloatingLabel, Form, Spinner } from 'react-bootstrap';
-import { Briefcase, Droplet, MailCheck, User } from 'lucide-react';
+import { Droplet, KeyRound, MailCheck } from 'lucide-react';
 import { apiFetch, verificarCorreo } from '../lib/api';
-import { SegmentedControl } from '../components/ui';
+import { pareceCorreo } from '../lib/validacion';
 
 const SEGUNDOS_REENVIO = 60;
-const PARECE_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-// Lee ?verificar=<token> del enlace del correo y lo quita de la barra de direcciones.
-function tokenDelEnlace() {
+// Lee el enlace del correo (?verificar=<token> o ?invitacion=<token>) y lo quita de la barra de direcciones.
+function enlaceDelCorreo() {
   const params = new URLSearchParams(window.location.search);
-  const token = params.get('verificar');
-  if (token) {
-    params.delete('verificar');
-    const resto = params.toString();
-    window.history.replaceState(null, '', `${window.location.pathname}${resto ? `?${resto}` : ''}${window.location.hash}`);
-  }
-  return token;
+  const tipo = ['verificar', 'invitacion'].find((t) => params.get(t));
+  if (!tipo) return { tipo: null, token: null };
+  const token = params.get(tipo);
+  params.delete(tipo);
+  const resto = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${resto ? `?${resto}` : ''}${window.location.hash}`);
+  return { tipo, token };
 }
 
-// Pantalla única antes de entrar a la app: iniciar sesión, crear cuenta y confirmar el correo.
+const MODO_INICIAL = { verificar: 'verificando', invitacion: 'invitacion' };
+
+// Pantalla única antes de entrar a la app: iniciar sesión, crear cuenta de cliente, confirmar el correo
+// y activar una cuenta creada por el estudio (tatuador o administrador) con su invitación.
 // Nadie ve el estudio ni la agenda hasta que su correo está confirmado.
 export default function PantallaAcceso({ onSesion }) {
-  const [tokenEnlace] = useState(tokenDelEnlace);
-  const [modo, setModo] = useState(tokenEnlace ? 'verificando' : 'login'); // login | registro | revisa-correo | verificando
-  const [form, setForm] = useState({ nombre: '', email: '', contrasena: '', rol: 'cliente' });
+  const [enlace] = useState(enlaceDelCorreo);
+  const tokenEnlace = enlace.tipo === 'verificar' ? enlace.token : null;
+  const [modo, setModo] = useState(MODO_INICIAL[enlace.tipo] || 'login'); // login | registro | revisa-correo | verificando | invitacion
+  const [form, setForm] = useState({ nombre: '', email: '', contrasena: '', confirmacion: '' });
   const [error, setError] = useState(null);
   const [aviso, setAviso] = useState(null);
   const [enviando, setEnviando] = useState(false);
@@ -68,7 +71,7 @@ export default function PantallaAcceso({ onSesion }) {
   };
 
   const validarCorreo = () => {
-    if (!PARECE_CORREO.test(form.email.trim())) {
+    if (!pareceCorreo(form.email)) {
       setError('Escribe un correo válido, por ejemplo nombre@gmail.com.');
       return false;
     }
@@ -83,7 +86,7 @@ export default function PantallaAcceso({ onSesion }) {
         const sesion = await apiFetch('/usuarios/login', { method: 'POST', body: { email: form.email, contrasena: form.contrasena } });
         onSesion(sesion);
       } catch (err) {
-        if (err.status === 403) {
+        if (err.status === 403 && err.codigo !== 'cuenta_de_baja') {
           setModo('revisa-correo');
           setAviso('Tu correo todavía no está confirmado. Abre el enlace que te enviamos o pide uno nuevo.');
           return;
@@ -97,7 +100,8 @@ export default function PantallaAcceso({ onSesion }) {
     e.preventDefault();
     if (!validarCorreo()) return;
     enviar(async () => {
-      const r = await apiFetch('/usuarios/registrar', { method: 'POST', body: form });
+      const { nombre, email, contrasena } = form;
+      const r = await apiFetch('/usuarios/registrar', { method: 'POST', body: { nombre, email, contrasena } });
       setForm((f) => ({ ...f, email: r.email, contrasena: '' }));
       setModo('revisa-correo');
       setEspera(SEGUNDOS_REENVIO);
@@ -109,6 +113,21 @@ export default function PantallaAcceso({ onSesion }) {
     setAviso(r.mensaje);
     setEspera(SEGUNDOS_REENVIO);
   });
+
+  const handleInvitacion = (e) => {
+    e.preventDefault();
+    if (form.contrasena !== form.confirmacion) {
+      setError('Las contraseñas no coinciden.');
+      return;
+    }
+    enviar(async () => {
+      const sesion = await apiFetch('/usuarios/aceptar-invitacion', {
+        method: 'POST',
+        body: { token: enlace.token, contrasena: form.contrasena },
+      });
+      onSesion(sesion, sesion.mensaje);
+    });
+  };
 
   const esRegistro = modo === 'registro';
 
@@ -126,6 +145,54 @@ export default function PantallaAcceso({ onSesion }) {
               <Spinner animation="border" className="mx-auto" aria-hidden="true" />
               <span className="t-headline">Confirmando tu correo…</span>
             </div>
+          )}
+
+          {modo === 'invitacion' && (
+            <>
+              <span className="empty-state-icon mb-3"><KeyRound size={26} aria-hidden="true" /></span>
+              <h1 className="t-title-2 mb-1">Activa tu cuenta</h1>
+              <p className="text-label-2 t-subhead mb-4">
+                El estudio te dio de alta. Elige una contraseña para entrar.
+              </p>
+              {error && <Alert variant="danger" className="t-subhead">{error}</Alert>}
+              <Form onSubmit={handleInvitacion} className="d-grid gap-3" noValidate>
+                <div>
+                  <FloatingLabel controlId="invitacion-contrasena" label="Contraseña nueva">
+                    <Form.Control
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="Contraseña nueva"
+                      value={form.contrasena}
+                      onChange={set('contrasena')}
+                      aria-describedby="invitacion-ayuda"
+                    />
+                  </FloatingLabel>
+                  <Form.Text id="invitacion-ayuda" className="t-footnote">Mínimo 8 caracteres, con letras y números.</Form.Text>
+                </div>
+                <FloatingLabel controlId="invitacion-confirmacion" label="Repite la contraseña">
+                  <Form.Control
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    placeholder="Repite la contraseña"
+                    value={form.confirmacion}
+                    onChange={set('confirmacion')}
+                  />
+                </FloatingLabel>
+                <Button type="submit" variant="primary" size="lg" className="w-100 mt-2" disabled={enviando}>
+                  {enviando && <Spinner animation="border" size="sm" className="me-2" aria-hidden="true" />}
+                  Activar mi cuenta
+                </Button>
+              </Form>
+              <p className="text-center t-subhead text-label-2 mt-4 mb-0">
+                ¿Ya la activaste?{' '}
+                <Button variant="link" className="p-0 align-baseline t-subhead fw-semibold" onClick={() => cambiarModo('login')}>
+                  Inicia sesión
+                </Button>
+              </p>
+            </>
           )}
 
           {modo === 'revisa-correo' && (
@@ -152,27 +219,16 @@ export default function PantallaAcceso({ onSesion }) {
                 {esRegistro
                   ? 'Te enviaremos un enlace para confirmar tu correo.'
                   : 'Entra para diseñar tu tatuaje y agendar tu cita.'}
+                {esRegistro && ' ¿Eres tatuador? El estudio te da de alta y te llega una invitación.'}
               </p>
 
               {error && <Alert variant="danger" className="t-subhead">{error}</Alert>}
 
               <Form onSubmit={esRegistro ? handleRegistro : handleLogin} className="d-grid gap-3" noValidate>
                 {esRegistro && (
-                  <>
-                    <SegmentedControl
-                      name="acceso-rol"
-                      label="Tipo de cuenta"
-                      value={form.rol}
-                      onChange={(rol) => setForm({ ...form, rol })}
-                      options={[
-                        { value: 'cliente', label: 'Cliente', icon: <User size={16} aria-hidden="true" /> },
-                        { value: 'tatuador', label: 'Tatuador', icon: <Briefcase size={16} aria-hidden="true" /> },
-                      ]}
-                    />
-                    <FloatingLabel controlId="acceso-nombre" label="Nombre completo">
-                      <Form.Control required minLength={2} autoComplete="name" placeholder="Nombre completo" value={form.nombre} onChange={set('nombre')} />
-                    </FloatingLabel>
-                  </>
+                  <FloatingLabel controlId="acceso-nombre" label="Nombre completo">
+                    <Form.Control required minLength={2} autoComplete="name" placeholder="Nombre completo" value={form.nombre} onChange={set('nombre')} />
+                  </FloatingLabel>
                 )}
                 <FloatingLabel controlId="acceso-email" label="Correo electrónico">
                   <Form.Control type="email" required autoComplete="email" inputMode="email" placeholder="Correo electrónico" value={form.email} onChange={set('email')} />

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Col, Modal, Row } from 'react-bootstrap';
+import { Button, Col, Modal, Row, Spinner } from 'react-bootstrap';
 import { CalendarX, ImageOff, Wand2 } from 'lucide-react';
 import { AppointmentCard, DesignCard } from '../components/cards';
 import ReagendarModal from '../components/ReagendarModal';
@@ -9,8 +9,17 @@ import { formatFecha } from '../lib/format';
 
 const contar = (n, singular, plural) => `${n} ${n === 1 ? singular : plural}`;
 
+function CargandoCitas() {
+  return (
+    <div className="text-center py-5" role="status">
+      <Spinner animation="border" aria-hidden="true" />
+      <span className="visually-hidden">Cargando citas…</span>
+    </div>
+  );
+}
+
 // Vista 3 (cliente): sus citas. Puede cancelar las suyas que sigan activas.
-export function VistaMisCitas({ appointments, user, onCancel, onGoToStudio }) {
+export function VistaMisCitas({ appointments, cargando = false, user, onCancel, onGoToStudio }) {
   const [porCancelar, setPorCancelar] = useState(null);
   const citas = ordenarPorFecha(appointments);
 
@@ -22,7 +31,7 @@ export function VistaMisCitas({ appointments, user, onCancel, onGoToStudio }) {
   return (
     <>
       <PageHeader title="Mis citas" subtitle={appointments.length ? contar(appointments.length, 'cita agendada', 'citas agendadas') : null} />
-      {appointments.length === 0 ? (
+      {cargando ? <CargandoCitas /> : appointments.length === 0 ? (
         <EmptyState
           icon={<CalendarX size={28} aria-hidden="true" />}
           title="Aún no tienes citas"
@@ -69,7 +78,7 @@ export function VistaMisCitas({ appointments, user, onCancel, onGoToStudio }) {
 
 // Vista 4 (tatuador): agenda en orden cronológico con acciones. Las citas canceladas o rechazadas
 // se quedan en el registro, pero ya no ocupan horario.
-export function VistaAgendaTatuador({ appointments, onUpdateStatus, onReschedule }) {
+export function VistaAgendaTatuador({ appointments, cargando = false, onUpdateStatus, onReschedule }) {
   const [porReagendar, setPorReagendar] = useState(null);
   const pendientes = appointments.filter((c) => String(c.estado).toLowerCase() === 'pendiente').length;
   const activas = ordenarPorFecha(appointments.filter(esActiva));
@@ -88,7 +97,7 @@ export function VistaAgendaTatuador({ appointments, onUpdateStatus, onReschedule
           ? `${contar(appointments.length, 'cita', 'citas')} · ${contar(pendientes, 'pendiente', 'pendientes')} de confirmar`
           : null}
       />
-      {appointments.length === 0 ? (
+      {cargando ? <CargandoCitas /> : appointments.length === 0 ? (
         <EmptyState icon={<CalendarX size={28} aria-hidden="true" />} title="Sin citas por ahora">
           Cuando un cliente agende una sesión, aparecerá aquí con su diseño y su cotización.
         </EmptyState>
@@ -134,7 +143,7 @@ export function VistaDisenosTatuador({ designs }) {
       ) : (
         <Row xs={1} sm={2} lg={3} className="g-3 g-lg-4">
           {designs.map((d) => (
-            <Col key={d.id}><DesignCard design={d} /></Col>
+            <Col key={d.id}><DesignCard cita={d} /></Col>
           ))}
         </Row>
       )}

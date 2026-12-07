@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Spinner } from 'react-bootstrap';
-import { Calendar, CalendarClock, CalendarX2, Check, Clock, ImageIcon, MapPin, Ruler, User, X } from 'lucide-react';
+import { Calendar, CalendarClock, CalendarX2, Check, Clock, Eye, ImageIcon, MapPin, Ruler, User, X } from 'lucide-react';
 import { formatFecha, formatMXN } from '../lib/format';
 import { esActiva, yaPaso } from '../lib/agenda';
 import { StatusBadge } from './ui';
+import VerDisenoModal from './VerDisenoModal';
 
 // Imagen de diseño sobre "papel", sin recortes. Si no hay imagen o no carga, muestra un marcador.
 export function DesignImage({ src, alt, className = '', ratio = 'aspect-square' }) {
@@ -61,12 +62,15 @@ export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onResc
   const esTatuador = mode === 'tatuador';
   const estado = String(cita.estado || '').toLowerCase();
   const activa = esActiva(cita) && !yaPaso(cita.fecha, cita.hora);
+  const [viendo, setViendo] = useState(false);
 
   return (
     <Card className="h-100">
       <Card.Body className="d-flex flex-column gap-3">
         <div className="d-flex gap-3">
-          <DesignImage src={cita.imagen_diseno} alt={`Diseño: ${cita.descripcion || 'sin descripción'}`} className="thumb" />
+          <button type="button" className="boton-imagen flex-shrink-0" aria-label={`Ver diseño completo de ${esTatuador ? cita.cliente : 'tu cita'}`} onClick={() => setViendo(true)}>
+            <DesignImage src={cita.imagen_diseno} alt="" className="thumb" />
+          </button>
           <div className="flex-grow-1 min-w-0">
             <div className="d-flex align-items-start justify-content-between gap-2 mb-1">
               <h3 className="t-headline mb-0 text-truncate">
@@ -88,6 +92,12 @@ export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onResc
           </div>
           <span className="t-headline tnum">{formatMXN(cita.cotizacion)}</span>
         </div>
+
+        {esTatuador && (
+          <Button variant="tinted" size="sm" className="d-inline-flex align-items-center justify-content-center gap-1" onClick={() => setViendo(true)}>
+            <Eye size={16} aria-hidden="true" /> Ver diseño
+          </Button>
+        )}
 
         {cita.motivo_reagenda && (
           <p className="t-footnote text-label-2 mb-0">Motivo del cambio: {cita.motivo_reagenda}</p>
@@ -135,30 +145,38 @@ export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onResc
           </div>
         )}
       </Card.Body>
+      {viendo && <VerDisenoModal cita={cita} onHide={() => setViendo(false)} />}
     </Card>
   );
 }
 
-// Tarjeta de diseño para el tatuador.
-export function DesignCard({ design }) {
+// Tarjeta de diseño para el tatuador (recibe la cita a la que el cliente lo adjuntó).
+export function DesignCard({ cita }) {
+  const [viendo, setViendo] = useState(false);
   return (
     <Card className="h-100 overflow-hidden">
       <div className="p-2 pb-0">
-        <DesignImage src={design.imagen} alt={design.prompt} ratio="aspect-4x3" />
+        <button type="button" className="boton-imagen w-100" aria-label={`Ver diseño completo de ${cita.cliente}`} onClick={() => setViendo(true)}>
+          <DesignImage src={cita.imagen_diseno} alt="" ratio="aspect-4x3" />
+        </button>
       </div>
       <Card.Body className="d-flex flex-column gap-2">
         <div className="d-flex align-items-center justify-content-between gap-2">
-          <Badge bg="" className="bg-primary-subtle text-primary-emphasis rounded-pill">{design.estilo}</Badge>
-          <span className="t-headline tnum">{formatMXN(design.cotizacion)}</span>
+          <Badge bg="" className="bg-primary-subtle text-primary-emphasis rounded-pill">{cita.estilo}</Badge>
+          <span className="t-headline tnum">{formatMXN(cita.cotizacion)}</span>
         </div>
-        <p className="t-subhead mb-0 text-truncate-2">{design.prompt}</p>
-        <div className="meta-row mt-auto pt-1">
-          <span><User size={14} aria-hidden="true" /> {design.cliente}</span>
-          <span><MapPin size={14} aria-hidden="true" /> {design.zona}</span>
-          <span><Ruler size={14} aria-hidden="true" /> {design.tamano} cm</span>
-          <span><Calendar size={14} aria-hidden="true" /> {formatFecha(design.fecha)}</span>
+        <p className="t-subhead mb-0 text-truncate-2">{cita.descripcion || 'Sin descripción'}</p>
+        <div className="meta-row pt-1">
+          <span><User size={14} aria-hidden="true" /> {cita.cliente}</span>
+          <span><MapPin size={14} aria-hidden="true" /> {cita.zona_cuerpo}</span>
+          <span><Ruler size={14} aria-hidden="true" /> {cita.tamano_cm} cm</span>
+          <span><Calendar size={14} aria-hidden="true" /> {formatFecha(cita.fecha)}</span>
         </div>
+        <Button variant="tinted" size="sm" className="mt-auto d-inline-flex align-items-center justify-content-center gap-1" onClick={() => setViendo(true)}>
+          <Eye size={16} aria-hidden="true" /> Ver diseño completo
+        </Button>
       </Card.Body>
+      {viendo && <VerDisenoModal cita={cita} onHide={() => setViendo(false)} />}
     </Card>
   );
 }

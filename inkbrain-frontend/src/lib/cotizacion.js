@@ -1,7 +1,9 @@
-// Cálculo de la cotización que se muestra en pantalla.
-// Es la misma fórmula que tenía App.jsx; todavía no coincide con services/cotizador.py del backend.
-export function calcularCotizacion(params, artists) {
-  const artist = artists.find(a => a.id === Number(params.tatuador_id)) || artists[0];
+// Cotización estimada que se muestra en pantalla. Es la misma fórmula que cotizar_cita en
+// services/cotizador.py: el precio que se guarda con la cita lo calcula la API con ella.
+// Igual que TARIFA_BASE_POR_DEFECTO en el backend: se usa si el tatuador no tiene tarifa definida.
+export const TARIFA_BASE_POR_DEFECTO = 1000;
+
+export function calcularCotizacion(params, tarifaBase = TARIFA_BASE_POR_DEFECTO) {
   const estiloMultiplier = {
     'Fine Line': 1.0,
     'Blackwork': 1.15,
@@ -12,5 +14,5 @@ export function calcularCotizacion(params, artists) {
 
   const colorExtra = params.color === 'Full Color' ? 650 : 0;
   const precioPorCm = 135 * estiloMultiplier;
-  return Math.round((artist.tarifaBase + params.tamano * precioPorCm + colorExtra) / 50) * 50;
+  return Math.round((tarifaBase + params.tamano * precioPorCm + colorExtra) / 50) * 50;
 }

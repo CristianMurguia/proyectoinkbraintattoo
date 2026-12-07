@@ -1,10 +1,14 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from contextlib import asynccontextmanager
-from routers import usuarios, citas, disenos, pagos, perfiles_tatuadores, gamificacion_puntos
-from services.esquema import aplicar_migraciones
 import os
+import re
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
+from routers import admin, citas, disenos, gamificacion_puntos, pagos, perfiles_tatuadores, usuarios
+from services.esquema import aplicar_migraciones
+from services.seguridad import usuario_actual
 
 
 @asynccontextmanager
@@ -13,11 +17,18 @@ async def al_iniciar(app):
     yield
 
 
+# La documentación interactiva (/docs) describe todas las rutas: solo se publica si se pide
+# con MOSTRAR_DOCUMENTACION=1 (útil en desarrollo; en Render se deja apagada).
+MOSTRAR_DOCUMENTACION = os.getenv("MOSTRAR_DOCUMENTACION", "0") == "1"
+
 app = FastAPI(
     title="InkBrain Tattoo API",
     description="Monolito Modular con Integración Real de Inteligencia Artificial",
     version="3.0.0",
     lifespan=al_iniciar,
+    docs_url="/docs" if MOSTRAR_DOCUMENTACION else None,
+    redoc_url="/redoc" if MOSTRAR_DOCUMENTACION else None,
+    openapi_url="/openapi.json" if MOSTRAR_DOCUMENTACION else None,
 )
 
 # Orígenes del frontend permitidos (separados por coma). En Render: la URL pública del frontend.
@@ -31,18 +42,28 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-if not os.path.exists("static"):
-    os.makedirs("static")
-
-app.mount("/static", StaticFiles(directory="static"), name="static")
+os.makedirs("static", exist_ok=True)
 
 app.include_router(usuarios.router)
+app.include_router(admin.router)
 app.include_router(citas.router)
 app.include_router(disenos.router)
 app.include_router(pagos.router)
 app.include_router(perfiles_tatuadores.router)
 app.include_router(gamificacion_puntos.router)
 
-@app.get("/")
+ARCHIVO_STATIC = re.compile(r"^[0-9a-f-]{36}(_ar)?\.png$")
+
+
+@app.get("/static/{archivo}", dependencies=[Depends(usuario_actual)])
+def imagen_static(archivo: str):
+    """Imágenes generadas por el módulo de diseños. Solo con sesión y solo nombres válidos (sin rutas)."""
+    ruta = os.path.join("static", archivo)
+    if not ARCHIVO_STATIC.match(archivo) or not os.path.isfile(ruta):
+        raise HTTPException(status_code=404, detail="La imagen no existe.")
+    return FileResponse(ruta, media_type="image/png")
+
+
+@app.get("/", dependencies=[Depends(usuario_actual)])
 def inicio():
     return {"mensaje": "¡Bienvenido al Monolito Modular de InkBrain Tattoo con IA Real!"}

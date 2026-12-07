@@ -23,6 +23,13 @@ export function formatFecha(fecha) {
   return d.toLocaleDateString('es-MX', opciones).replace(/\./g, '');
 }
 
+// Fecha de hoy en hora local, como la usa <input type="date">: "2026-12-07"
+export function hoyISO() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().split('T')[0];
+}
+
 // "Valeria Thorne" -> "VT"
 export function iniciales(nombre = '') {
   return nombre

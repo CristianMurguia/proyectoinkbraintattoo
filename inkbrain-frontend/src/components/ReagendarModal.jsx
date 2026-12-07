@@ -1,14 +1,8 @@
 import { useState } from 'react';
 import { Button, Form, Modal } from 'react-bootstrap';
 import { opcionesDeHorario } from '../lib/agenda';
-import { formatFecha } from '../lib/format';
+import { formatFecha, hoyISO } from '../lib/format';
 import { ChipGroup } from './ui';
-
-const hoyISO = () => {
-  const d = new Date();
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().split('T')[0];
-};
 
 // El tatuador elige una nueva fecha y hora para la cita. Solo se ofrecen horarios libres
 // de su agenda (sin contar la propia cita que se está moviendo).
@@ -16,6 +10,7 @@ export default function ReagendarModal({ cita, citas, onHide, onSave }) {
   const [fecha, setFecha] = useState(cita?.fecha || '');
   const [hora, setHora] = useState('');
   const [motivo, setMotivo] = useState('');
+  const [guardando, setGuardando] = useState(false);
 
   if (!cita) return null;
 
@@ -28,9 +23,12 @@ export default function ReagendarModal({ cita, citas, onHide, onSave }) {
   }).map((h) => (h.value === cita.hora && fecha === cita.fecha ? { ...h, disabled: true, motivo: 'Horario actual' } : h));
   const horaLibre = horarios.some((h) => h.value === hora && !h.disabled);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (onSave(cita.id, { fecha, hora, motivo: motivo.trim() })) onHide();
+    setGuardando(true);
+    const ok = await onSave(cita.id, { fecha, hora, motivo: motivo.trim() });
+    setGuardando(false);
+    if (ok) onHide();
   };
 
   return (
@@ -65,7 +63,7 @@ export default function ReagendarModal({ cita, citas, onHide, onSave }) {
         </Modal.Body>
         <Modal.Footer>
           <Button variant="fill" onClick={onHide}>Cerrar</Button>
-          <Button type="submit" variant="primary" disabled={!horaLibre}>Guardar nueva fecha</Button>
+          <Button type="submit" variant="primary" disabled={!horaLibre || guardando}>Guardar nueva fecha</Button>
         </Modal.Footer>
       </Form>
     </Modal>

@@ -669,3 +669,37 @@ h1, h2, h3, .h1, .h2, .h3 { letter-spacing: -.022em; }
   width: 100%;
   max-width: 28rem;
 }
+
+// Diseño completo (VerDisenoModal): ajustado a la ventana, o a tamaño real con desplazamiento
+.diseno-completo {
+  max-height: 70vh;
+  min-height: 16rem;
+
+  > img { max-height: 70vh; }
+
+  &.tamano-real {
+    display: block;
+    overflow: auto;
+
+    > img { width: auto; height: auto; max-width: none; max-height: none; object-fit: none; }
+  }
+}
+
+// Botón que envuelve una miniatura para abrir el diseño completo
+.boton-imagen {
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: var(--ink-radius-lg);
+  cursor: zoom-in;
+
+  &:focus-visible { outline: 3px solid var(--bs-primary); outline-offset: 2px; }
+}
+
+.texto-completo { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.datos-diseno {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem 1rem;
+}

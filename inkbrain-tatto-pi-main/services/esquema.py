@@ -11,8 +11,10 @@ TABLAS = [
         nombre TEXT NOT NULL,
         email TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        rol TEXT NOT NULL CHECK (rol IN ('cliente', 'tatuador')),
+        rol TEXT NOT NULL CHECK (rol IN ('cliente', 'tatuador', 'admin')),
         email_verificado BOOLEAN NOT NULL DEFAULT FALSE,
+        activo BOOLEAN NOT NULL DEFAULT TRUE,
+        invitacion_pendiente BOOLEAN NOT NULL DEFAULT FALSE,
         verificacion_token_hash TEXT,
         verificacion_expira TIMESTAMP,
         verificacion_enviada_en TIMESTAMP,
@@ -73,7 +75,7 @@ TABLAS = [
     """,
 ]
 
-# Para bases que ya existían antes del login con verificación de correo
+# Para bases que ya existían antes de estos cambios
 MIGRACIONES = [
     """
     ALTER TABLE usuarios
@@ -82,9 +84,28 @@ MIGRACIONES = [
         ADD COLUMN IF NOT EXISTS verificacion_expira TIMESTAMP,
         ADD COLUMN IF NOT EXISTS verificacion_enviada_en TIMESTAMP;
     """,
+    # Administrador del estudio, bajas de cuentas e invitaciones a tatuadores
+    """
+    ALTER TABLE usuarios
+        ADD COLUMN IF NOT EXISTS activo BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS invitacion_pendiente BOOLEAN NOT NULL DEFAULT FALSE,
+        DROP CONSTRAINT IF EXISTS usuarios_rol_check,
+        ADD CONSTRAINT usuarios_rol_check CHECK (rol IN ('cliente', 'tatuador', 'admin'));
+    """,
     # Evita dos cuentas con el mismo correo aunque lleguen dos registros al mismo tiempo
     "CREATE UNIQUE INDEX IF NOT EXISTS usuarios_email_unico ON usuarios (LOWER(email));",
     "CREATE INDEX IF NOT EXISTS usuarios_verificacion_token ON usuarios (verificacion_token_hash);",
+    # Lo que el cliente eligió en el estudio, para que el tatuador vea el diseño y la cotización
+    """
+    ALTER TABLE citas
+        ADD COLUMN IF NOT EXISTS estilo TEXT,
+        ADD COLUMN IF NOT EXISTS zona_cuerpo TEXT,
+        ADD COLUMN IF NOT EXISTS tamano_cm NUMERIC(5, 1),
+        ADD COLUMN IF NOT EXISTS color TEXT,
+        ADD COLUMN IF NOT EXISTS descripcion TEXT,
+        ADD COLUMN IF NOT EXISTS imagen_diseno TEXT,
+        ADD COLUMN IF NOT EXISTS motivo_reagenda TEXT;
+    """,
     # Búsqueda de choques en la agenda del tatuador
     "CREATE INDEX IF NOT EXISTS citas_agenda_tatuador ON citas (tatuador_id, fecha_cita);",
     "CREATE INDEX IF NOT EXISTS citas_cliente ON citas (cliente_id);",

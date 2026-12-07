@@ -1,21 +1,28 @@
-import { Button, Card, Col, Form, Row } from 'react-bootstrap';
-import { ArrowLeft, CreditCard } from 'lucide-react';
-import { ANTICIPO_MXN, TINTAS } from '../data/demo';
-import { formatMXN } from '../lib/format';
-import { ChipGroup, PageHeader } from '../components/ui';
+import { Button, Card, Col, Form, Row, Spinner } from 'react-bootstrap';
+import { ArrowLeft, Info, UsersRound } from 'lucide-react';
+import { TINTAS } from '../data/opciones';
+import { formatMXN, hoyISO } from '../lib/format';
+import { ChipGroup, EmptyState, PageHeader } from '../components/ui';
 import { DesignImage } from '../components/cards';
 
-const hoyISO = () => {
-  const d = new Date();
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().split('T')[0];
-};
-
 // Vista 2 (cliente): confirmar fecha y hora de la cita con el diseño y la cotización actuales.
-export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, quoteParams, cotizacion, artista, imagen, descripcion, horarios, duracionHoras }) {
+export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, quoteParams, cotizacion, artista, imagen, descripcion, horarios, duracionHoras, agendando = false }) {
+  if (!artista) {
+    return (
+      <EmptyState
+        icon={<UsersRound size={28} aria-hidden="true" />}
+        title="No hay tatuadores disponibles"
+        action={<Button variant="primary" onClick={onBack}>Volver al diseño</Button>}
+      >
+        Cuando el estudio dé de alta a sus tatuadores podrás agendar tu cita aquí.
+      </EmptyState>
+    );
+  }
+
   const set = (campo, valor) => onChange({ ...bookingForm, [campo]: valor });
   const horaLibre = horarios.some((h) => h.value === bookingForm.hora && !h.disabled);
-  const diaLleno = Boolean(bookingForm.fecha) && horarios.every((h) => h.disabled);
+  const revisandoAgenda = horarios.some((h) => h.motivo === 'Cargando');
+  const diaLleno = Boolean(bookingForm.fecha) && !revisandoAgenda && horarios.every((h) => h.disabled);
   const tinta = TINTAS.find((t) => t.value === quoteParams.color)?.label;
 
   return (
@@ -61,7 +68,8 @@ export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, 
                 <p className="t-footnote text-label-2 mt-2 mb-0" aria-live="polite">
                   {!bookingForm.fecha && 'Elige una fecha para ver los horarios libres.'}
                   {diaLleno && `${artista.nombre} no tiene horarios libres ese día. Prueba con otra fecha.`}
-                  {bookingForm.fecha && !diaLleno && `Los horarios tachados ya están ocupados en la agenda de ${artista.nombre}.`}
+                  {revisandoAgenda && `Revisando la agenda de ${artista.nombre}…`}
+                  {bookingForm.fecha && !revisandoAgenda && !diaLleno && `Los horarios tachados ya están ocupados en la agenda de ${artista.nombre}.`}
                 </p>
               </Col>
             </Row>
@@ -78,11 +86,14 @@ export default function VistaAgendar({ bookingForm, onChange, onSubmit, onBack, 
             </Form.Group>
 
             <div className="d-flex flex-column flex-sm-row align-items-sm-center justify-content-between gap-3 pt-3 divider-top">
-              <div className="d-flex align-items-center gap-2 t-subhead">
-                <CreditCard size={20} className="text-accent" aria-hidden="true" />
-                <span>Anticipo para apartar: <strong className="tnum">{formatMXN(ANTICIPO_MXN)}</strong></span>
+              <div className="d-flex align-items-center gap-2 t-subhead text-label-2">
+                <Info size={18} aria-hidden="true" />
+                <span>El precio final lo confirma el tatuador.</span>
               </div>
-              <Button type="submit" variant="primary" size="lg" disabled={!horaLibre}>Confirmar cita</Button>
+              <Button type="submit" variant="primary" size="lg" disabled={!horaLibre || agendando} className="d-inline-flex align-items-center justify-content-center gap-2">
+                {agendando && <Spinner animation="border" size="sm" aria-hidden="true" />}
+                Confirmar cita
+              </Button>
             </div>
           </Form>
         </Card.Body>

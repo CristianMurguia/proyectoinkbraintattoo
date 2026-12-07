@@ -2,6 +2,12 @@ import { Container, Dropdown } from 'react-bootstrap';
 import { Droplet, LogOut, Moon, Sun } from 'lucide-react';
 import { Avatar } from './ui';
 
+const ROLES = {
+  cliente: { nombre: 'Cliente', subtitulo: 'Estudio de tatuaje con IA' },
+  tatuador: { nombre: 'Tatuador', subtitulo: 'Espacio del tatuador' },
+  admin: { nombre: 'Administrador', subtitulo: 'Administración del estudio' },
+};
+
 // Barra superior. En pantallas grandes muestra la navegación como control segmentado;
 // en celular y tablet la navegación vive en la barra de pestañas inferior (TabBar).
 export default function AppNavbar({
@@ -14,7 +20,7 @@ export default function AppNavbar({
   colorMode,
   onToggleColorMode,
 }) {
-  const esTatuador = user?.rol === 'tatuador';
+  const rol = ROLES[user?.rol] || ROLES.cliente;
 
   return (
     <header className="app-navbar">
@@ -23,26 +29,28 @@ export default function AppNavbar({
           <span className="brand-mark"><Droplet size={18} strokeWidth={2.5} /></span>
           <span className="text-start">
             <span className="brand-name d-block">InkBrain</span>
-            <span className="brand-sub d-none d-sm-block">{esTatuador ? 'Espacio del tatuador' : 'Estudio de tatuaje con IA'}</span>
+            <span className="brand-sub d-none d-sm-block">{rol.subtitulo}</span>
           </span>
         </button>
 
-        <nav aria-label="Secciones" className="d-none d-lg-block">
-          <div className="nav-segmented">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`seg-btn ${activeTab === tab.id ? 'active' : ''}`}
-                aria-current={activeTab === tab.id ? 'page' : undefined}
-                onClick={() => onNavigate(tab.id)}
-              >
-                {tab.label}
-                {tab.count != null && <span className="count-pill">{tab.count}</span>}
-              </button>
-            ))}
-          </div>
-        </nav>
+        {tabs.length > 1 && (
+          <nav aria-label="Secciones" className="d-none d-lg-block">
+            <div className="nav-segmented">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`seg-btn ${activeTab === tab.id ? 'active' : ''}`}
+                  aria-current={activeTab === tab.id ? 'page' : undefined}
+                  onClick={() => onNavigate(tab.id)}
+                >
+                  {tab.label}
+                  {tab.count != null && <span className="count-pill">{tab.count}</span>}
+                </button>
+              ))}
+            </div>
+          </nav>
+        )}
 
         <div className="d-flex align-items-center gap-1 gap-sm-2">
           <button
@@ -64,7 +72,7 @@ export default function AppNavbar({
               <Dropdown.Menu className="shadow">
                 <Dropdown.Header>
                   <div className="t-headline text-body">{user.nombre}</div>
-                  <div className="t-footnote">{esTatuador ? 'Tatuador' : 'Cliente'}{user.email ? ` · ${user.email}` : ''}</div>
+                  <div className="t-footnote">{rol.nombre}{user.email ? ` · ${user.email}` : ''}</div>
                 </Dropdown.Header>
                 <Dropdown.Divider />
                 <Dropdown.Item as="button" onClick={onLogout} className="d-flex align-items-center gap-2 text-danger-emphasis">
