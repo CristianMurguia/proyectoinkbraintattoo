@@ -1,0 +1,27 @@
+# Opcional: quitar el fondo de los diseños para AR (POST /disenos/{id}/preparar-ar).
+# Pesado (~1 GB instalado): no cabe en el plan gratis de Render.  pip install -r requirements-ar.txt
+-r requirements.txt
+attrs==26.1.0
+colorama==0.4.6
+flatbuffers==25.12.19
+ImageIO==2.37.3
+jsonschema-specifications==2025.9.1
+jsonschema==4.26.0
+lazy-loader==0.5
+llvmlite==0.47.0
+networkx==3.6.1
+numba==0.65.1
+numpy==2.4.6
+onnxruntime==1.26.0
+packaging==26.2
+platformdirs==4.9.6
+pooch==1.9.0
+protobuf==7.35.0
+PyMatting==1.1.15
+referencing==0.37.0
+rembg==2.0.75
+rpds-py==0.30.0
+scikit-image==0.26.0
+scipy==1.17.1
+tifffile==2026.5.15
+tqdm==4.67.3

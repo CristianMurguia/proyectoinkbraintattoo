@@ -1,23 +1,19 @@
-# Usamos una versión ligera de Python
 FROM python:3.12-slim
 
-# Evita que Python escriba archivos .pyc en el contenedor
-ENV PYTHONDONTWRITEBYTECODE 1
-# Evita que Python almacene en búfer los flujos de salida (para ver los logs en vivo)
-ENV PYTHONUNBUFFERED 1
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# Definir el directorio de trabajo dentro del contenedor
 WORKDIR /app
 
-# Copiar el archivo de requerimientos e instalar dependencias
-COPY requirements.txt /app/
-RUN pip install --no-cache-dir -r requirements.txt
+# INSTALAR_AR=1 agrega rembg (quitar fondo para AR). Pesa ~1 GB: docker-compose lo activa en local;
+# en Render gratis se deja en 0.
+ARG INSTALAR_AR=0
+COPY requirements.txt requirements-ar.txt /app/
+RUN pip install --no-cache-dir -r requirements.txt \
+    && if [ "$INSTALAR_AR" = "1" ]; then pip install --no-cache-dir -r requirements-ar.txt; fi
 
-# Copiar todo el código del proyecto al contenedor
 COPY . /app/
 
-# Exponer el puerto donde corre FastAPI
+# Render indica el puerto en PORT; en local se usa 8000.
 EXPOSE 8000
-
-# Comando para arrancar Uvicorn
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
