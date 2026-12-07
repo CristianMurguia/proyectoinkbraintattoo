@@ -279,18 +279,8 @@ def iniciar_sesion(peticion: PeticionLogin):
             (email,),
         )
         usuario = cursor.fetchone()
-        if not usuario:
+        if not verificar_contrasena(peticion.contrasena, usuario and usuario["password_hash"]):
             raise credenciales_invalidas
-
-        correcta, rehashear = verificar_contrasena(peticion.contrasena, usuario["password_hash"])
-        if not correcta:
-            raise credenciales_invalidas
-        if rehashear:
-            cursor.execute(
-                "UPDATE usuarios SET password_hash = %s WHERE id = %s;",
-                (hashear_contrasena(peticion.contrasena), usuario["id"]),
-            )
-            conn.commit()
 
         if not usuario["activo"]:
             raise cuenta_de_baja()

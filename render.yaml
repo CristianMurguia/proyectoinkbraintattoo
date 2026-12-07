@@ -63,3 +63,21 @@ services:
       - path: /*
         name: Referrer-Policy
         value: strict-origin-when-cross-origin
+      # Solo scripts propios (sin scripts en línea ni eval); la app solo habla con la API y solo
+      # muestra imágenes propias, del generador de IA o creadas en el navegador (data:/blob:).
+      # Si la API cambia de URL, actualizarla también aquí.
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://image.pollinations.ai https://inkbrain-api.onrender.com; font-src 'self' data:; connect-src 'self' https://inkbrain-api.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+      - path: /*
+        name: Permissions-Policy
+        value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+      - path: /*
+        name: X-XSS-Protection
+        value: "1; mode=block"
+      - path: /*
+        name: Strict-Transport-Security
+        value: "max-age=31536000; includeSubDomains"
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin
