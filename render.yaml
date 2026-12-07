@@ -1,0 +1,65 @@
+# Blueprint de Render: API (Docker) + frontend (sitio estático). La base de datos está en Neon.
+# Los valores con "sync: false" los pide Render al crear el Blueprint (son secretos o URLs que
+# todavía no existen); después se cambian en el panel de cada servicio > Environment.
+services:
+  - type: web
+    name: inkbrain-api
+    runtime: docker
+    rootDir: inkbrain-tatto-pi-main
+    plan: free
+    region: oregon
+    autoDeployTrigger: commit
+    envVars:
+      # Cadena de conexión de Neon (la "pooled"), termina en ?sslmode=require
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ZONA_HORARIA
+        value: America/Mexico_City
+      # URL del frontend en Render, p. ej. https://inkbrain-frontend.onrender.com (sin "/" al final)
+      - key: FRONTEND_URL
+        sync: false
+      # URL de esta API, p. ej. https://inkbrain-api.onrender.com
+      - key: API_URL_PUBLICA
+        sync: false
+      # El plan gratis bloquea los puertos SMTP: los correos salen por la API de Brevo (HTTPS)
+      - key: CORREO_MODO
+        value: brevo
+      - key: BREVO_API_KEY
+        sync: false
+      # Remitente verificado en Brevo (Senders & IP > Senders)
+      - key: MAIL_FROM
+        value: inkbraintatto@gmail.com
+      - key: MOSTRAR_DOCUMENTACION
+        value: "0"
+      - key: HOSTS_IMAGENES_IA
+        value: image.pollinations.ai
+
+  - type: web
+    name: inkbrain-frontend
+    runtime: static
+    rootDir: inkbrain-frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # URL de la API en Render, p. ej. https://inkbrain-api.onrender.com (se usa al compilar)
+      - key: VITE_API_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin

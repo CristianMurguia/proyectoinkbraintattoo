@@ -15,8 +15,13 @@ services:
 
   # Contenedor de API (FastAPI)
   web:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALAR_AR: "1"
     container_name: inkbrain_api
+    # En local el código está montado: --reload recarga la API al guardar cambios
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
     restart: always
     ports:
       - "8000:8000"

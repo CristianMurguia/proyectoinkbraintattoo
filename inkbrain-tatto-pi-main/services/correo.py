@@ -1,10 +1,11 @@
 # services/correo.py
-# Correos de confirmación e invitación por SMTP (Gmail) y validación de direcciones.
+# Correos de confirmación e invitación (SMTP o API de Brevo) y validación de direcciones.
 import os
 import smtplib
 from email.message import EmailMessage
 from html import escape
 
+import requests
 from email_validator import EmailNotValidError, validate_email
 from fastapi import HTTPException
 
@@ -13,7 +14,10 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 MAIL_FROM = os.getenv("MAIL_FROM") or SMTP_USER
-# 'smtp' envía correos reales. 'consola' solo imprime el enlace en los logs (para desarrollo).
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
+BREVO_API_URL = os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email")
+# 'smtp': Gmail por SMTP (local o plan de pago de Render; el plan gratis bloquea los puertos SMTP).
+# 'brevo': API de Brevo por HTTPS (funciona en el plan gratis). 'consola': solo escribe el enlace en los logs.
 CORREO_MODO = os.getenv("CORREO_MODO", "smtp").lower()
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").split(",")[0].rstrip("/")
 # Desactivable solo para pruebas sin internet: la revisión de dominio usa DNS.
@@ -41,10 +45,38 @@ BOTON = (
 )
 
 
+def _enviar_brevo(destino: str, asunto: str, texto: str, html: str) -> None:
+    if not (BREVO_API_KEY and MAIL_FROM):
+        print("ERROR: faltan BREVO_API_KEY y MAIL_FROM", flush=True)
+        raise HTTPException(status_code=503, detail="El envío de correos no está configurado. Avisa al administrador.")
+    try:
+        respuesta = requests.post(
+            BREVO_API_URL,
+            headers={"api-key": BREVO_API_KEY, "accept": "application/json"},
+            json={
+                "sender": {"name": "InkBrain Tattoo", "email": MAIL_FROM},
+                "to": [{"email": destino}],
+                "subject": asunto,
+                "textContent": texto,
+                "htmlContent": html,
+            },
+            timeout=15,
+        )
+    except requests.RequestException as e:
+        print(f"ERROR al enviar correo a {destino}: {e}", flush=True)
+        raise HTTPException(status_code=502, detail="No pudimos enviar el correo. Inténtalo de nuevo.")
+    if respuesta.status_code >= 300:
+        print(f"ERROR al enviar correo a {destino}: Brevo respondió {respuesta.status_code} {respuesta.text[:300]}", flush=True)
+        raise HTTPException(status_code=502, detail="No pudimos enviar el correo. Inténtalo de nuevo.")
+
+
 def _enviar(destino: str, asunto: str, texto: str, html: str, enlace: str | None = None) -> None:
-    """Envía un correo por SMTP. En modo consola solo escribe en los logs el enlace (o el asunto)."""
+    """Envía un correo según CORREO_MODO. En modo consola solo escribe en los logs el enlace (o el asunto)."""
     if CORREO_MODO == "consola":
         print(f"[CORREO_MODO=consola] {asunto} -> {destino}: {enlace or '(sin enlace)'}", flush=True)
+        return
+    if CORREO_MODO == "brevo":
+        _enviar_brevo(destino, asunto, texto, html)
         return
 
     if not (SMTP_USER and SMTP_PASSWORD):

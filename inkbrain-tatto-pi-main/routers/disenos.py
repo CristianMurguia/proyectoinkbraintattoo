@@ -10,11 +10,11 @@ from database import get_db_connection
 from services.cotizador import calcular_precio_y_tiempo
 from services.seguridad import requiere_rol, usuario_actual
 
+# rembg es pesado (modelo de IA de ~170 MB): va en requirements-ar.txt y no se instala en Render gratis.
 try:
     from rembg import remove
-except BaseException:
-    def remove(data):
-        return data
+except ImportError:
+    remove = None
 
 router = APIRouter(
     prefix="/disenos",
@@ -159,6 +159,9 @@ def preparar_imagen_ar(diseno_id: str, usuario: dict = Depends(usuario_actual)):
     finally:
         cursor.close()
         conn.close()
+
+    if remove is None:
+        raise HTTPException(status_code=503, detail="La preparación para AR no está disponible en este servidor.")
 
     ruta_original = f"static/{diseno['id']}.png"
     ruta_ar = f"static/{diseno['id']}_ar.png"
