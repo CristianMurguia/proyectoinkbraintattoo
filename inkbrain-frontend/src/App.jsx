@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Container, Toast } from 'react-bootstrap';
-import { CalendarCheck, CalendarClock, CalendarPlus, CircleCheck, LayoutGrid, UsersRound, Wand2 } from 'lucide-react';
+import { CalendarCheck, CalendarClock, CalendarPlus, CircleCheck, FileCheck2, LayoutGrid, UsersRound, Wand2 } from 'lucide-react';
 
 import { apiFetch, borrarSesion, guardarSesion, leerSesion } from './lib/api';
 import { calcularCotizacion } from './lib/cotizacion';
@@ -8,6 +8,7 @@ import { buscarChoque, estimarDuracionHoras, opcionesDeHorario, yaPaso } from '.
 import { formatMXN } from './lib/format';
 import { huellaSHA256, imagenParaGuardar } from './lib/imagen';
 import { convertImageToTattooStencil } from './lib/stencil';
+import { descargarComprobante } from './lib/comprobante';
 import { useColorMode } from './hooks/useColorMode';
 
 import AppNavbar, { TabBar } from './components/AppNavbar';
@@ -15,6 +16,7 @@ import PantallaAcceso from './views/PantallaAcceso';
 import VistaEstudio from './views/VistaEstudio';
 import VistaAgendar from './views/VistaAgendar';
 import VistaAdminTatuadores from './views/VistaAdminTatuadores';
+import VistaVerificarComprobante from './views/VistaVerificarComprobante';
 import { VistaAgendaTatuador, VistaDisenosTatuador, VistaMisCitas } from './views/VistasListas';
 
 // Primera pestaña de cada rol (a donde lleva el logo y donde se entra al iniciar sesión).
@@ -82,7 +84,10 @@ export default function App() {
   const disenosTatuador = appointments.filter((c) => c.imagen_diseno || c.descripcion);
 
   const tabs = esAdmin
-    ? [{ id: 'admin-tatuadores', label: 'Tatuadores', icon: UsersRound }]
+    ? [
+        { id: 'admin-tatuadores', label: 'Tatuadores', icon: UsersRound },
+        { id: 'admin-comprobantes', label: 'Comprobantes', icon: FileCheck2 },
+      ]
     : esTatuador
     ? [
         { id: 'panel-tatuador', label: 'Agenda', icon: CalendarClock, count: appointments.length },
@@ -325,6 +330,16 @@ export default function App() {
     return ok;
   };
 
+  // Comprobante de la cita firmado por la API (Ed25519), para que el cliente lo guarde.
+  const comprobanteDeCita = async (cita) => {
+    try {
+      descargarComprobante(await apiFetch(`/citas/${cita.id}/comprobante`, { token }));
+      notify('Comprobante descargado. Lleva la firma digital del estudio.');
+    } catch (err) {
+      notify(err.message);
+    }
+  };
+
   // El tatuador mueve una cita a otra fecha y hora libres de su agenda.
   const rescheduleAppointment = (id, { fecha, hora, motivo }) =>
     accionCita(
@@ -415,7 +430,7 @@ export default function App() {
           )}
 
           {tabActual === 'mis-citas' && (
-            <VistaMisCitas appointments={appointments} cargando={!citasListas} user={user} onCancel={cancelAppointment} onGoToStudio={() => navigate('ia-cotizador')} />
+            <VistaMisCitas appointments={appointments} cargando={!citasListas} user={user} onCancel={cancelAppointment} onComprobante={comprobanteDeCita} onGoToStudio={() => navigate('ia-cotizador')} />
           )}
 
           {tabActual === 'panel-tatuador' && (
@@ -429,6 +444,8 @@ export default function App() {
           {tabActual === 'admin-tatuadores' && (
             <VistaAdminTatuadores token={token} onNotify={notify} onSesionVencida={cerrarSesion} />
           )}
+
+          {tabActual === 'admin-comprobantes' && <VistaVerificarComprobante />}
         </Container>
       </main>
 

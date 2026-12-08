@@ -1,6 +1,6 @@
 # routers/citas.py
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
 from services.cifrado import DatoAlterado, cifrar, descifrar, huella
+from services.firmas import firmar_comprobante
 from services.cotizador import COLORES, ESTILOS, TARIFA_BASE_POR_DEFECTO, cotizar_cita, duracion_cita_horas
 from services.imagenes import copiar_imagen_ia, es_url_permitida
 from services.seguridad import a_hora_estudio, ahora_estudio, requiere_rol, usuario_actual
@@ -555,6 +556,50 @@ def mis_citas(usuario: dict = Depends(usuario_actual)):
         cursor.close()
         conn.close()
     return {"status": "success", "total": len(citas), "citas": citas}
+
+
+@router.get("/{cita_id}/comprobante")
+def comprobante_de_cita(cita_id: str, usuario: dict = Depends(usuario_actual)):
+    """
+    Comprobante de la cita firmado digitalmente (Ed25519). Lo pueden pedir el cliente de la cita,
+    su tatuador y el administrador. Cualquier cambio en el archivo invalida la firma.
+    """
+    cita_id = _id_valido(cita_id, "La cita no existe.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(SELECT_CITA + " WHERE c.id = %s;", (cita_id,))
+        fila = cursor.fetchone()
+    finally:
+        cursor.close()
+        conn.close()
+    if not fila:
+        raise HTTPException(status_code=404, detail="La cita no existe.")
+    participa = usuario["id"] in (str(fila["cliente_id"]), str(fila["tatuador_id"]))
+    if not participa and usuario["rol"] != "admin":
+        raise HTTPException(status_code=404, detail="La cita no existe.")
+
+    cita = _cita(fila)
+    if not cita["datos_integros"]:
+        raise HTTPException(status_code=409, detail="Los datos de esta cita no pasaron la verificación de integridad; no se puede emitir el comprobante.")
+    datos = {
+        "folio": cita["id"],
+        "estudio": "InkBrain Tattoo Studio",
+        "cliente": cita["cliente"],
+        "tatuador": cita["artista"],
+        "fecha": cita["fecha"],
+        "hora": cita["hora"],
+        "duracion_horas": cita["duracion_horas"],
+        "estilo": cita["estilo"],
+        "zona_cuerpo": cita["zona_cuerpo"],
+        "tamano_cm": cita["tamano_cm"],
+        "tinta": cita["color"],
+        "cotizacion_mxn": cita["cotizacion"],
+        "estado": cita["estado"],
+        "imagen_sha256": cita["imagen_sha256"],
+        "emitido_en": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+    }
+    return firmar_comprobante(datos)
 
 
 def cifrar_citas_existentes() -> int:

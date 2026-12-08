@@ -5,14 +5,17 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from routers import admin, citas, disenos, gamificacion_puntos, pagos, perfiles_tatuadores, usuarios
 from services.esquema import aplicar_migraciones
+from services.firmas import jwks, verificar_comprobante
 from services.seguridad import usuario_actual
 
 
 @asynccontextmanager
 async def al_iniciar(app):
+    jwks()  # sin CLAVE_FIRMA la API no arranca
     aplicar_migraciones()
     try:
         cifradas = citas.cifrar_citas_existentes()
@@ -91,6 +94,26 @@ def imagen_static(archivo: str):
     if not ARCHIVO_STATIC.match(archivo) or not os.path.isfile(ruta):
         raise HTTPException(status_code=404, detail="La imagen no existe.")
     return FileResponse(ruta, media_type="image/png")
+
+
+@app.get("/.well-known/jwks.json")
+def claves_publicas():
+    """Claves públicas Ed25519 para verificar los tokens de sesión y los comprobantes."""
+    return jwks()
+
+
+class DocumentoComprobante(BaseModel):
+    comprobante: dict
+    firma: str
+    algoritmo: str | None = None
+    kid: str | None = None
+
+
+@app.post("/comprobantes/verificar")
+def verificar_comprobante_de_cita(documento: DocumentoComprobante):
+    """Comprueba la firma digital de un comprobante. Es pública: cualquiera puede verificar uno."""
+    valido, motivo = verificar_comprobante(documento.model_dump())
+    return {"valido": valido, "motivo": motivo, "comprobante": documento.comprobante if valido else None}
 
 
 @app.get("/", dependencies=[Depends(usuario_actual)])
