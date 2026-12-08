@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from routers import admin, citas, disenos, gamificacion_puntos, pagos, perfiles_tatuadores, usuarios
+from routers import admin, citas, disenos, gamificacion_puntos, google, pagos, perfiles_tatuadores, usuarios
 from services.esquema import aplicar_migraciones
 from services.firmas import jwks, verificar_comprobante
 from services.seguridad import usuario_actual
@@ -77,6 +77,7 @@ async def encabezados_seguridad(request: Request, call_next):
 os.makedirs("static", exist_ok=True)
 
 app.include_router(usuarios.router)
+app.include_router(google.router)
 app.include_router(admin.router)
 app.include_router(citas.router)
 app.include_router(disenos.router)

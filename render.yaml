@@ -36,6 +36,12 @@ services:
       # Remitente verificado en Brevo (Senders & IP > Senders)
       - key: MAIL_FROM
         value: inkbraintatto@gmail.com
+      # Inicio de sesión con Google (Google Cloud > APIs y servicios > Credenciales > ID de cliente OAuth).
+      # Si se dejan vacías, el botón "Continuar con Google" no aparece.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
       - key: MOSTRAR_DOCUMENTACION
         value: "0"
       - key: HOSTS_IMAGENES_IA

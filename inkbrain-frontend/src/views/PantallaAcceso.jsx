@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, FloatingLabel, Form, Spinner } from 'react-bootstrap';
 import { Droplet, KeyRound, MailCheck, ShieldCheck } from 'lucide-react';
-import { apiFetch, verificarCorreo } from '../lib/api';
+import { API_URL, apiFetch, canjearGoogle, verificarCorreo } from '../lib/api';
 import { pareceCorreo } from '../lib/validacion';
 import ConfigurarMFA from '../components/ConfigurarMFA';
 
@@ -19,6 +19,44 @@ function enlaceDelCorreo() {
   return { tipo, token };
 }
 
+// Vuelta del inicio de sesión con Google: #google=<código de un solo uso> o ?google_error=<motivo>.
+// Se quitan de la barra de direcciones en cuanto se leen (y se recuerdan un instante, por si React
+// llama dos veces al inicializador en modo estricto).
+let ultimaVuelta = null;
+function vueltaDeGoogle() {
+  if (ultimaVuelta) return ultimaVuelta;
+  const fragmento = new URLSearchParams(window.location.hash.slice(1));
+  const params = new URLSearchParams(window.location.search);
+  const codigo = fragmento.get('google');
+  const error = params.get('google_error');
+  if (!codigo && !error) return { codigo: null, error: null };
+  params.delete('google_error');
+  const resto = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${resto ? `?${resto}` : ''}`);
+  ultimaVuelta = { codigo, error };
+  setTimeout(() => { ultimaVuelta = null; }, 0);
+  return ultimaVuelta;
+}
+
+const ERRORES_GOOGLE = {
+  cancelado: 'Cancelaste el inicio de sesión con Google.',
+  cuenta_de_baja: 'Tu cuenta fue dada de baja. Si crees que es un error, contacta al estudio.',
+  otra_cuenta_google: 'Ese correo ya está vinculado a otra cuenta de Google.',
+  no_configurado: 'El inicio de sesión con Google no está disponible por ahora.',
+};
+const ERROR_GOOGLE_GENERICO = 'No se pudo iniciar sesión con Google. Inténtalo de nuevo.';
+
+function LogoGoogle() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
+      <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
+    </svg>
+  );
+}
+
 const MODO_INICIAL = { verificar: 'verificando', invitacion: 'invitacion' };
 
 // Pantalla única antes de entrar a la app: iniciar sesión, crear cuenta de cliente, confirmar el correo
@@ -27,13 +65,15 @@ const MODO_INICIAL = { verificar: 'verificando', invitacion: 'invitacion' };
 // después de la contraseña se pide el código de la app autenticadora; el administrador debe activarla.
 export default function PantallaAcceso({ onSesion }) {
   const [enlace] = useState(enlaceDelCorreo);
+  const [google] = useState(vueltaDeGoogle);
+  const [conGoogle, setConGoogle] = useState(false);
   const tokenEnlace = enlace.tipo === 'verificar' ? enlace.token : null;
-  const [modo, setModo] = useState(MODO_INICIAL[enlace.tipo] || 'login'); // login | registro | revisa-correo | verificando | invitacion | mfa | configurar-mfa
+  const [modo, setModo] = useState(google.codigo ? 'verificando' : MODO_INICIAL[enlace.tipo] || 'login'); // login | registro | revisa-correo | verificando | invitacion | mfa | configurar-mfa
   const [desafio, setDesafio] = useState(null);
   const [codigoMFA, setCodigoMFA] = useState('');
   const [usarRespaldo, setUsarRespaldo] = useState(false);
   const [form, setForm] = useState({ nombre: '', email: '', contrasena: '', confirmacion: '' });
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(google.error ? ERRORES_GOOGLE[google.error] || ERROR_GOOGLE_GENERICO : null);
   const [aviso, setAviso] = useState(null);
   const [enviando, setEnviando] = useState(false);
   const [espera, setEspera] = useState(0);
@@ -67,6 +107,29 @@ export default function PantallaAcceso({ onSesion }) {
       });
     return () => { vigente = false; };
   }, [tokenEnlace, recibirAcceso]);
+
+  // ¿El estudio configuró el inicio de sesión con Google?
+  useEffect(() => {
+    let vigente = true;
+    apiFetch('/auth/google/disponible')
+      .then((r) => { if (vigente) setConGoogle(Boolean(r.disponible)); })
+      .catch(() => {});
+    return () => { vigente = false; };
+  }, []);
+
+  // Vuelta de Google con el código de un solo uso
+  useEffect(() => {
+    if (!google.codigo) return;
+    let vigente = true;
+    canjearGoogle(google.codigo)
+      .then((r) => { if (vigente) recibirAcceso(r); })
+      .catch((e) => {
+        if (!vigente) return;
+        setModo('login');
+        setError(e.message);
+      });
+    return () => { vigente = false; };
+  }, [google.codigo, recibirAcceso]);
 
   // Cuenta regresiva para volver a pedir el enlace
   useEffect(() => {
@@ -179,7 +242,7 @@ export default function PantallaAcceso({ onSesion }) {
           {modo === 'verificando' && (
             <div className="text-center d-grid gap-3 py-4" role="status" aria-live="polite">
               <Spinner animation="border" className="mx-auto" aria-hidden="true" />
-              <span className="t-headline">Confirmando tu correo…</span>
+              <span className="t-headline">{google.codigo ? 'Entrando con Google…' : 'Confirmando tu correo…'}</span>
             </div>
           )}
 
@@ -347,6 +410,20 @@ export default function PantallaAcceso({ onSesion }) {
                 </Button>
               </Form>
 
+              {conGoogle && (
+                <>
+                  <div className="separador-o my-3" role="presentation"><span>o</span></div>
+                  <Button
+                    variant="fill"
+                    size="lg"
+                    className="w-100 d-inline-flex align-items-center justify-content-center gap-2 boton-google"
+                    onClick={() => window.location.assign(`${API_URL}/auth/google/iniciar`)}
+                  >
+                    <LogoGoogle /> Continuar con Google
+                  </Button>
+                </>
+              )}
+
               <p className="text-center t-subhead text-label-2 mt-4 mb-0">
                 {esRegistro ? '¿Ya tienes cuenta?' : '¿Aún no tienes cuenta?'}{' '}
                 <Button variant="link" className="p-0 align-baseline t-subhead fw-semibold" onClick={() => cambiarModo(esRegistro ? 'login' : 'registro')}>
@@ -369,6 +446,7 @@ export default function PantallaAcceso({ onSesion }) {
           )}
         </Card.Body>
       </Card>
+      <a href="/privacidad" className="t-footnote text-label-2 mt-4">Política de privacidad</a>
     </main>
   );
 }

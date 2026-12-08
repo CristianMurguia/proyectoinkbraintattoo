@@ -6,6 +6,7 @@ import { formatMXN, formatFecha } from './lib/format';
 import { buscarChoque, esActiva, estimarDuracionHoras } from './lib/agenda';
 import { calcularCotizacion } from './lib/cotizacion';
 import { huellaSHA256 } from './lib/imagen';
+import PoliticaPrivacidad from './views/PoliticaPrivacidad';
 
 // Simula la API: cada ruta 'MÉTODO /ruta' responde [status, cuerpo]. Si ninguna coincide, se pregunta a
 // `backend.manejar` (rutas con ids); si tampoco responde, falla como si no hubiera servidor.
@@ -140,7 +141,7 @@ describe('acceso: solo se entra con correo confirmado', () => {
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'clave1234' } });
     fireEvent.click(screen.getByRole('button', { name: 'Crear cuenta' }));
     expect(screen.getByText(/Escribe un correo válido/)).toBeInTheDocument();
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(global.fetch.mock.calls.filter(([url]) => String(url).includes('/usuarios/'))).toEqual([]);
   });
 
   it('muestra el error del servidor si el dominio del correo no existe', async () => {
@@ -540,6 +541,86 @@ describe('tatuador: ve el diseño completo del cliente', () => {
     fireEvent.click(within(dialogo).getByRole('button', { name: 'Descargar' }));
     await waitFor(() => expect(window.open).toHaveBeenCalledWith('https://example.com/rosa.png', '_blank', 'noopener'));
     expect(descargas).toEqual([]);
+  });
+});
+
+describe('política de privacidad', () => {
+  it('es una página pública que explica qué datos se guardan y qué se recibe de Google', () => {
+    render(<PoliticaPrivacidad />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Política de privacidad' })).toBeInTheDocument();
+    for (const seccion of ['Qué datos guardamos', 'Para qué los usamos', 'Con quién se comparten', 'Cómo los protegemos', 'Cuánto tiempo y tus derechos']) {
+      expect(screen.getByRole('heading', { level: 2, name: seccion })).toBeInTheDocument();
+    }
+    expect(screen.getByText(/No recibimos tu contraseña de Google/)).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'inkbraintatto@gmail.com' })[0]).toHaveAttribute('href', 'mailto:inkbraintatto@gmail.com');
+  });
+
+  it('la pantalla de acceso la enlaza', () => {
+    simularApi({});
+    render(<App />);
+    expect(screen.getByRole('link', { name: 'Política de privacidad' })).toHaveAttribute('href', '/privacidad');
+  });
+});
+
+describe('inicio de sesión con Google (OpenID Connect)', () => {
+  const original = window.location;
+  let asignada;
+  beforeEach(() => {
+    asignada = null;
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...original, assign: (url) => { asignada = url; } } });
+  });
+  afterEach(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+  });
+
+  it('solo muestra el botón si el estudio configuró Google, y lleva al inicio del flujo en la API', async () => {
+    simularApi({ 'GET /auth/google/disponible': [200, { disponible: false }] });
+    const { unmount } = render(<App />);
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /Continuar con Google/ })).not.toBeInTheDocument();
+    unmount();
+
+    simularApi({ 'GET /auth/google/disponible': [200, { disponible: true }] });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /Continuar con Google/ }));
+    expect(asignada).toMatch(/\/auth\/google\/iniciar$/);
+  });
+
+  it('a la vuelta canjea el código de un solo uso, lo quita de la URL y entra', async () => {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+    window.history.replaceState(null, '', '/#google=codigo-de-un-solo-uso-123');
+    const canjear = vi.fn(() => [200, { token: 'token-cliente', usuario: USUARIOS.cliente }]);
+    simularApi({
+      'GET /auth/google/disponible': [200, { disponible: true }],
+      'POST /auth/google/canjear': canjear,
+      'GET /usuarios/yo': [200, { usuario: USUARIOS.cliente }],
+      'GET /tatuadores/': [200, { tatuadores: TATUADORES_API }],
+    }, backendCitas());
+    render(<App />);
+    expect(window.location.hash).toBe('');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Diseña tu tatuaje' })).toBeInTheDocument();
+    expect(canjear).toHaveBeenCalledTimes(1);
+    expect(canjear.mock.calls[0][0]).toEqual({ codigo: 'codigo-de-un-solo-uso-123' });
+  });
+
+  it('con verificación en dos pasos, después de Google pide el código', async () => {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+    window.history.replaceState(null, '', '/#google=codigo-mfa-456789012345');
+    simularApi({
+      'GET /auth/google/disponible': [200, { disponible: true }],
+      'POST /auth/google/canjear': [200, { mfa_requerido: true, desafio: 'd', usuario: { nombre: 'Jefe', email: 'jefe@gmail.com', rol: 'admin' } }],
+    });
+    render(<App />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Verificación en dos pasos' })).toBeInTheDocument();
+  });
+
+  it('si Google devuelve un error lo explica', async () => {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+    window.history.replaceState(null, '', '/?google_error=cuenta_de_baja');
+    simularApi({ 'GET /auth/google/disponible': [200, { disponible: true }] });
+    render(<App />);
+    expect(screen.getByText(/Tu cuenta fue dada de baja/)).toBeInTheDocument();
+    expect(window.location.search).toBe('');
   });
 });
 
