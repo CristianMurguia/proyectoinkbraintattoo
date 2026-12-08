@@ -1,5 +1,5 @@
 import { Container, Dropdown } from 'react-bootstrap';
-import { Droplet, LogOut, Moon, Sun } from 'lucide-react';
+import { Droplet, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { Avatar } from './ui';
 
 const ROLES = {
@@ -17,6 +17,7 @@ export default function AppNavbar({
   onNavigate,
   onHome,
   onLogout,
+  onSeguridad,
   colorMode,
   onToggleColorMode,
 }) {
@@ -75,6 +76,11 @@ export default function AppNavbar({
                   <div className="t-footnote">{rol.nombre}{user.email ? ` · ${user.email}` : ''}</div>
                 </Dropdown.Header>
                 <Dropdown.Divider />
+                {onSeguridad && (
+                  <Dropdown.Item as="button" onClick={onSeguridad} className="d-flex align-items-center gap-2">
+                    <ShieldCheck size={18} /> Verificación en dos pasos
+                  </Dropdown.Item>
+                )}
                 <Dropdown.Item as="button" onClick={onLogout} className="d-flex align-items-center gap-2 text-danger-emphasis">
                   <LogOut size={18} /> Cerrar sesión
                 </Dropdown.Item>

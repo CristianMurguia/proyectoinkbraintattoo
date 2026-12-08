@@ -543,6 +543,130 @@ describe('tatuador: ve el diseño completo del cliente', () => {
   });
 });
 
+describe('verificación en dos pasos (TOTP)', () => {
+  const QR = 'data:image/svg+xml;base64,PHN2Zy8+';
+  const entrar = () => {
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('Correo electrónico'), { target: { value: 'ana@gmail.com' } });
+    fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'clave1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+  };
+
+  it('con la contraseña correcta pide el código de la app y solo entonces entra', async () => {
+    const usuario = { ...USUARIOS.cliente, mfa_activo: true };
+    const segundoPaso = vi.fn((cuerpo) => (cuerpo.codigo === '123456'
+      ? [200, { token: 'token-cliente', usuario }]
+      : [401, { detail: 'El código no es correcto o ya se usó.' }]));
+    simularApi({
+      'POST /usuarios/login': [200, { mfa_requerido: true, desafio: 'desafio-1', usuario: { nombre: 'Ana López', email: 'ana@gmail.com', rol: 'cliente' } }],
+      'POST /usuarios/login/mfa': segundoPaso,
+      'GET /usuarios/yo': [200, { usuario }],
+      'GET /tatuadores/': [200, { tatuadores: TATUADORES_API }],
+    }, backendCitas());
+    entrar();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Verificación en dos pasos' })).toBeInTheDocument();
+    expect(localStorage.getItem('inkbrain.sesion')).toBeNull();
+    const codigo = screen.getByLabelText('Código de 6 dígitos');
+    expect(codigo).toHaveAttribute('autocomplete', 'one-time-code');
+
+    fireEvent.change(codigo, { target: { value: '999999' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verificar' }));
+    expect(await screen.findByText('El código no es correcto o ya se usó.')).toBeInTheDocument();
+    expect(localStorage.getItem('inkbrain.sesion')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Código de 6 dígitos'), { target: { value: '12a3456' } });
+    expect(screen.getByLabelText('Código de 6 dígitos')).toHaveValue('123456');
+    fireEvent.click(screen.getByRole('button', { name: 'Verificar' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Diseña tu tatuaje' })).toBeInTheDocument();
+    expect(segundoPaso.mock.calls.at(-1)[0]).toEqual({ desafio: 'desafio-1', codigo: '123456' });
+  });
+
+  it('se puede entrar con un código de respaldo', async () => {
+    const segundoPaso = vi.fn(() => [200, { token: 'token-cliente', usuario: USUARIOS.cliente, mensaje: 'Entraste con un código de respaldo. Te quedan 7.' }]);
+    simularApi({
+      'POST /usuarios/login': [200, { mfa_requerido: true, desafio: 'd', usuario: { nombre: 'Ana López', email: 'ana@gmail.com', rol: 'cliente' } }],
+      'POST /usuarios/login/mfa': segundoPaso,
+      'GET /usuarios/yo': [200, { usuario: USUARIOS.cliente }],
+      'GET /tatuadores/': [200, { tatuadores: TATUADORES_API }],
+    }, backendCitas());
+    entrar();
+    fireEvent.click(await screen.findByRole('button', { name: /Usa un código de respaldo/ }));
+    fireEvent.change(screen.getByLabelText('Código de respaldo'), { target: { value: 'abcd-efgh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verificar' }));
+    expect(await screen.findByText(/Te quedan 7/)).toBeInTheDocument();
+    expect(segundoPaso.mock.calls[0][0].codigo).toBe('ABCD-EFGH');
+  });
+
+  it('el administrador sin segundo factor debe activarlo antes de entrar', async () => {
+    const admin = { ...USUARIOS.admin, mfa_activo: true };
+    const activar = vi.fn(() => [200, { token: 'token-admin', usuario: admin, codigos_respaldo: ['AAAA-BBBB', 'CCCC-DDDD'], mensaje: 'Verificación en dos pasos activada.' }]);
+    const configurar = vi.fn((cuerpo, opciones) => [200, { secreto: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', uri: 'otpauth://totp/x', qr: QR, auth: opciones.headers.Authorization }]);
+    simularApi({
+      'POST /usuarios/login': [200, { configurar_mfa: true, desafio: 'desafio-admin', usuario: { nombre: 'Jefe Estudio', email: 'jefe@gmail.com', rol: 'admin' } }],
+      'POST /usuarios/mfa/configurar': configurar,
+      'POST /usuarios/mfa/activar': activar,
+      'GET /usuarios/yo': [200, { usuario: admin }],
+      'GET /admin/tatuadores': [200, { tatuadores: [] }],
+    });
+    entrar();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Activa la verificación en dos pasos' })).toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: /Código QR/ })).toHaveAttribute('src', QR);
+    expect(configurar.mock.calls[0][1].headers.Authorization).toBe('Bearer desafio-admin');
+    expect(screen.getByText('JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Código de 6 dígitos'), { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Activar' }));
+    const codigos = await screen.findByRole('list', { name: 'Códigos de respaldo' });
+    expect(within(codigos).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['AAAA-BBBB', 'CCCC-DDDD']);
+    expect(localStorage.getItem('inkbrain.sesion')).toBeNull();
+    const continuar = screen.getByRole('button', { name: 'Continuar' });
+    expect(continuar).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/Ya guardé mis códigos/));
+    fireEvent.click(continuar);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tatuadores' })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('inkbrain.sesion')).token).toBe('token-admin');
+  });
+
+  it('una sesión vieja de administrador sin segundo factor se cierra con un aviso', async () => {
+    conSesion('admin', { 'GET /usuarios/yo': [403, { detail: { codigo: 'mfa_obligatorio', mensaje: 'x' } }] });
+    render(<App />);
+    expect(await screen.findByText(/el administrador debe activar la verificación en dos pasos/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Inicia sesión' })).toBeInTheDocument();
+  });
+
+  it('el cliente la activa y la quita desde su cuenta', async () => {
+    const conMfa = { ...USUARIOS.cliente, mfa_activo: true };
+    const desactivar = vi.fn(() => [200, { token: 'token-cliente', usuario: USUARIOS.cliente, mensaje: 'Verificación en dos pasos desactivada.' }]);
+    conSesion('cliente', {
+      'POST /usuarios/mfa/configurar': [200, { secreto: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/x', qr: QR }],
+      'POST /usuarios/mfa/activar': [200, { token: 'token-cliente', usuario: conMfa, codigos_respaldo: ['AAAA-BBBB'], mensaje: 'Verificación en dos pasos activada.' }],
+      'POST /usuarios/mfa/desactivar': desactivar,
+    });
+    render(<App />);
+    const abrir = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Cuenta de Ana López/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Verificación en dos pasos/ }));
+      return screen.findByRole('dialog', { name: 'Verificación en dos pasos' });
+    };
+    let dialogo = await abrir();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Activar' }));
+    fireEvent.change(await within(dialogo).findByLabelText('Código de 6 dígitos'), { target: { value: '111111' } });
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Activar' }));
+    fireEvent.click(await within(dialogo).findByLabelText(/Ya guardé mis códigos/));
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Continuar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(JSON.parse(localStorage.getItem('inkbrain.sesion')).usuario.mfa_activo).toBe(true);
+
+    dialogo = await abrir();
+    expect(within(dialogo).getByText(/Activa\. Al iniciar sesión/)).toBeInTheDocument();
+    fireEvent.change(within(dialogo).getByLabelText('Contraseña'), { target: { value: 'clave1234' } });
+    fireEvent.change(within(dialogo).getByLabelText('Código de 6 dígitos'), { target: { value: '222222' } });
+    fireEvent.click(within(dialogo).getByRole('button', { name: /Quitar verificación/ }));
+    await waitFor(() => expect(desactivar).toHaveBeenCalledWith({ contrasena: 'clave1234', codigo: '222222' }, expect.anything()));
+    expect(await screen.findByText('Verificación en dos pasos desactivada.')).toBeInTheDocument();
+  });
+});
+
 describe('comprobantes firmados digitalmente', () => {
   const DOC = {
     comprobante: { folio: 'cita-u-ana-2030-03-05-14:00', cliente: 'Ana López', tatuador: 'Vale Thorne', fecha: '2030-03-05', hora: '14:00', cotizacion_mxn: 3250, estado: 'pendiente', emitido_en: '2026-12-07T20:00:00+00:00' },

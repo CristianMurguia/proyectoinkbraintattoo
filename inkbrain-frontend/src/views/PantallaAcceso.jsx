@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, FloatingLabel, Form, Spinner } from 'react-bootstrap';
-import { Droplet, KeyRound, MailCheck } from 'lucide-react';
+import { Droplet, KeyRound, MailCheck, ShieldCheck } from 'lucide-react';
 import { apiFetch, verificarCorreo } from '../lib/api';
 import { pareceCorreo } from '../lib/validacion';
+import ConfigurarMFA from '../components/ConfigurarMFA';
 
 const SEGUNDOS_REENVIO = 60;
 
@@ -22,11 +23,15 @@ const MODO_INICIAL = { verificar: 'verificando', invitacion: 'invitacion' };
 
 // Pantalla única antes de entrar a la app: iniciar sesión, crear cuenta de cliente, confirmar el correo
 // y activar una cuenta creada por el estudio (tatuador o administrador) con su invitación.
-// Nadie ve el estudio ni la agenda hasta que su correo está confirmado.
+// Nadie ve el estudio ni la agenda hasta que su correo está confirmado. Con verificación en dos pasos,
+// después de la contraseña se pide el código de la app autenticadora; el administrador debe activarla.
 export default function PantallaAcceso({ onSesion }) {
   const [enlace] = useState(enlaceDelCorreo);
   const tokenEnlace = enlace.tipo === 'verificar' ? enlace.token : null;
-  const [modo, setModo] = useState(MODO_INICIAL[enlace.tipo] || 'login'); // login | registro | revisa-correo | verificando | invitacion
+  const [modo, setModo] = useState(MODO_INICIAL[enlace.tipo] || 'login'); // login | registro | revisa-correo | verificando | invitacion | mfa | configurar-mfa
+  const [desafio, setDesafio] = useState(null);
+  const [codigoMFA, setCodigoMFA] = useState('');
+  const [usarRespaldo, setUsarRespaldo] = useState(false);
   const [form, setForm] = useState({ nombre: '', email: '', contrasena: '', confirmacion: '' });
   const [error, setError] = useState(null);
   const [aviso, setAviso] = useState(null);
@@ -36,19 +41,32 @@ export default function PantallaAcceso({ onSesion }) {
   const set = (campo) => (e) => setForm({ ...form, [campo]: e.target.value });
   const cambiarModo = (nuevo) => { setModo(nuevo); setError(null); setAviso(null); };
 
+  // La API responde con la sesión, o con un desafío si falta el segundo factor
+  const recibirAcceso = useCallback((r, mensaje) => {
+    if (r.mfa_requerido || r.configurar_mfa) {
+      setDesafio({ token: r.desafio, usuario: r.usuario, mensaje });
+      setCodigoMFA('');
+      setUsarRespaldo(false);
+      setError(null);
+      setModo(r.mfa_requerido ? 'mfa' : 'configurar-mfa');
+      return;
+    }
+    onSesion(r, mensaje);
+  }, [onSesion]);
+
   // Confirmación desde el enlace del correo
   useEffect(() => {
     if (!tokenEnlace) return;
     let vigente = true;
     verificarCorreo(tokenEnlace)
-      .then((sesion) => { if (vigente) onSesion(sesion, sesion.mensaje); })
+      .then((r) => { if (vigente) recibirAcceso(r, r.mensaje); })
       .catch((e) => {
         if (!vigente) return;
         setModo('login');
         setError(e.message);
       });
     return () => { vigente = false; };
-  }, [tokenEnlace, onSesion]);
+  }, [tokenEnlace, recibirAcceso]);
 
   // Cuenta regresiva para volver a pedir el enlace
   useEffect(() => {
@@ -83,8 +101,9 @@ export default function PantallaAcceso({ onSesion }) {
     if (!validarCorreo()) return;
     enviar(async () => {
       try {
-        const sesion = await apiFetch('/usuarios/login', { method: 'POST', body: { email: form.email, contrasena: form.contrasena } });
-        onSesion(sesion);
+        const r = await apiFetch('/usuarios/login', { method: 'POST', body: { email: form.email, contrasena: form.contrasena } });
+        setForm((f) => ({ ...f, contrasena: '' }));
+        recibirAcceso(r);
       } catch (err) {
         if (err.status === 403 && err.codigo !== 'cuenta_de_baja') {
           setModo('revisa-correo');
@@ -125,7 +144,24 @@ export default function PantallaAcceso({ onSesion }) {
         method: 'POST',
         body: { token: enlace.token, contrasena: form.contrasena },
       });
-      onSesion(sesion, sesion.mensaje);
+      recibirAcceso(sesion, sesion.mensaje);
+    });
+  };
+
+  const handleCodigoMFA = (e) => {
+    e.preventDefault();
+    enviar(async () => {
+      try {
+        const sesion = await apiFetch('/usuarios/login/mfa', { method: 'POST', body: { desafio: desafio.token, codigo: codigoMFA } });
+        onSesion(sesion, sesion.mensaje || desafio.mensaje);
+      } catch (err) {
+        setCodigoMFA('');
+        if (err.status === 401 && /Vuelve a iniciar sesión/.test(err.message)) {
+          setDesafio(null);
+          setModo('login');
+        }
+        throw err;
+      }
     });
   };
 
@@ -145,6 +181,58 @@ export default function PantallaAcceso({ onSesion }) {
               <Spinner animation="border" className="mx-auto" aria-hidden="true" />
               <span className="t-headline">Confirmando tu correo…</span>
             </div>
+          )}
+
+          {modo === 'mfa' && desafio && (
+            <>
+              <span className="empty-state-icon mb-3"><ShieldCheck size={26} aria-hidden="true" /></span>
+              <h1 className="t-title-2 mb-1">Verificación en dos pasos</h1>
+              <p className="text-label-2 t-subhead mb-4">
+                {usarRespaldo
+                  ? 'Escribe uno de tus códigos de respaldo. Cada uno sirve una sola vez.'
+                  : `Escribe el código de 6 dígitos de tu app autenticadora para ${desafio.usuario.email}.`}
+              </p>
+              {error && <Alert variant="danger" className="t-subhead">{error}</Alert>}
+              <Form onSubmit={handleCodigoMFA} className="d-grid gap-3" noValidate>
+                <FloatingLabel controlId="mfa-codigo" label={usarRespaldo ? 'Código de respaldo' : 'Código de 6 dígitos'}>
+                  <Form.Control
+                    autoFocus
+                    inputMode={usarRespaldo ? 'text' : 'numeric'}
+                    autoComplete="one-time-code"
+                    maxLength={usarRespaldo ? 9 : 6}
+                    placeholder="Código"
+                    value={codigoMFA}
+                    onChange={(e) => setCodigoMFA(usarRespaldo ? e.target.value.toUpperCase() : e.target.value.replace(/\D/g, ''))}
+                  />
+                </FloatingLabel>
+                <Button type="submit" variant="primary" size="lg" className="w-100" disabled={enviando || codigoMFA.length < (usarRespaldo ? 8 : 6)}>
+                  {enviando && <Spinner animation="border" size="sm" className="me-2" aria-hidden="true" />}
+                  Verificar
+                </Button>
+              </Form>
+              <div className="d-grid gap-1 mt-3">
+                <Button variant="link" className="t-subhead" onClick={() => { setUsarRespaldo((v) => !v); setCodigoMFA(''); setError(null); }}>
+                  {usarRespaldo ? 'Usar el código de la app' : '¿Perdiste el teléfono? Usa un código de respaldo'}
+                </Button>
+                <Button variant="link" className="t-subhead text-label-2" onClick={() => { setDesafio(null); cambiarModo('login'); }}>
+                  Cancelar
+                </Button>
+              </div>
+            </>
+          )}
+
+          {modo === 'configurar-mfa' && desafio && (
+            <>
+              <span className="empty-state-icon mb-3"><ShieldCheck size={26} aria-hidden="true" /></span>
+              <h1 className="t-title-2 mb-1">Activa la verificación en dos pasos</h1>
+              <p className="text-label-2 t-subhead mb-4">
+                Por seguridad, la cuenta del administrador necesita un segundo factor además de la contraseña.
+              </p>
+              <ConfigurarMFA token={desafio.token} onListo={(r) => onSesion(r, r.mensaje)} />
+              <Button variant="link" className="t-subhead text-label-2 mt-3 w-100" onClick={() => { setDesafio(null); cambiarModo('login'); }}>
+                Cancelar
+              </Button>
+            </>
           )}
 
           {modo === 'invitacion' && (

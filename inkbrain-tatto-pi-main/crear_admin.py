@@ -8,6 +8,10 @@
 #
 #   docker exec inkbrain_api python crear_admin.py correo@ejemplo.com --quitar
 #       - Le quita el rol de administrador (queda como cliente).
+#
+#   docker exec inkbrain_api python crear_admin.py correo@ejemplo.com --restablecer-mfa
+#       - Quita la verificación en dos pasos de esa cuenta (p. ej. si perdió el teléfono y sus códigos
+#         de respaldo). Al volver a entrar tendrá que activarla de nuevo si es administrador.
 import argparse
 import sys
 
@@ -23,6 +27,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Da o quita el rol de administrador.")
     parser.add_argument("email")
     parser.add_argument("--quitar", action="store_true", help="quita el rol de administrador")
+    parser.add_argument("--restablecer-mfa", action="store_true", help="quita la verificación en dos pasos de la cuenta")
     parser.add_argument("--nombre", default="Administración InkBrain", help="nombre para una cuenta nueva")
     args = parser.parse_args()
 
@@ -41,6 +46,22 @@ def main() -> int:
             (email,),
         )
         cuenta = cursor.fetchone()
+
+        if args.restablecer_mfa:
+            if not cuenta:
+                print("No existe una cuenta con ese correo.")
+                return 1
+            cursor.execute(
+                """
+                UPDATE usuarios SET mfa_activo = FALSE, mfa_secreto = NULL, mfa_respaldo = NULL,
+                                    mfa_ultimo_paso = 0, mfa_fallos = 0, mfa_bloqueado_hasta = NULL
+                WHERE id = %s;
+                """,
+                (cuenta["id"],),
+            )
+            conn.commit()
+            print(f"Listo: se quitó la verificación en dos pasos de {cuenta['nombre']}.")
+            return 0
 
         if args.quitar:
             if not cuenta or cuenta["rol"] != "admin":

@@ -703,3 +703,26 @@ h1, h2, h3, .h1, .h2, .h3 { letter-spacing: -.022em; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: .75rem 1rem;
 }
+
+// Verificación en dos pasos
+.qr-mfa {
+  width: 200px;
+  height: 200px;
+  border-radius: var(--bs-border-radius);
+  background: #fff;
+}
+.codigos-respaldo {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: .5rem;
+  code {
+    display: block;
+    padding: .375rem .5rem;
+    border-radius: var(--bs-border-radius-sm);
+    background: var(--bs-tertiary-bg);
+    color: var(--bs-body-color);
+    font-size: .9375rem;
+    text-align: center;
+    letter-spacing: .05em;
+  }
+}

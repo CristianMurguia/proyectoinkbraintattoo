@@ -3,9 +3,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
+from services import mfa
+from services.cifrado import cifrar, descifrar
 from services.correo import enviar_correo_verificacion, enviar_invitacion, normalizar_correo
 from services.seguridad import (
+    ALCANCE_CONFIGURAR_MFA,
+    ALCANCE_MFA,
     correo_sin_confirmar,
+    crear_token_desafio,
+    leer_token,
+    usuario_configurando_mfa,
     crear_token_sesion,
     cuenta_de_baja,
     hash_token,
@@ -79,8 +86,45 @@ class PeticionAceptarInvitacion(BaseModel):
         return validar_contrasena(valor)
 
 
+class PeticionCodigoMFA(BaseModel):
+    codigo: str = Field(min_length=6, max_length=20)
+
+
+class PeticionLoginMFA(PeticionCodigoMFA):
+    desafio: str = Field(max_length=2000)
+
+
+class PeticionDesactivarMFA(PeticionCodigoMFA):
+    contrasena: str = Field(max_length=200)
+
+
+MAX_FALLOS_MFA = 5
+MINUTOS_BLOQUEO_MFA = 10
+
+
 def _sesion(usuario: dict) -> dict:
     return {"status": "success", "token": crear_token_sesion(usuario), "usuario": usuario_publico(usuario)}
+
+
+def _entrar(cursor, usuario: dict, mensaje: str | None = None) -> dict:
+    """
+    Después de comprobar la contraseña (o el enlace del correo): si la cuenta tiene verificación en dos
+    pasos, en lugar de la sesión devuelve un desafío para pedir el código. Un administrador sin segundo
+    factor recibe un desafío para activarlo antes de entrar.
+    """
+    cursor.execute("SELECT mfa_activo FROM usuarios WHERE id = %s;", (usuario["id"],))
+    usuario = {**usuario, "mfa_activo": cursor.fetchone()["mfa_activo"]}
+    extra = {"mensaje": mensaje} if mensaje else {}
+    publico = {"nombre": usuario["nombre"], "email": usuario["email"], "rol": str(usuario["rol"]).lower()}
+    if usuario["mfa_activo"]:
+        return {"status": "mfa_requerido", "mfa_requerido": True, "desafio": crear_token_desafio(usuario, ALCANCE_MFA), "usuario": publico, **extra}
+    if str(usuario["rol"]).lower() == "admin":
+        return {"status": "configurar_mfa", "configurar_mfa": True, "desafio": crear_token_desafio(usuario, ALCANCE_CONFIGURAR_MFA), "usuario": publico, **extra}
+    return {**_sesion(usuario), **extra}
+
+
+def _contexto_mfa(usuario_id) -> str:
+    return f"usuarios.mfa_secreto:{usuario_id}"
 
 
 @router.post("/registrar", status_code=201)
@@ -161,7 +205,7 @@ def verificar_correo(peticion: PeticionVerificar):
                 detail="El enlace no es válido o ya venció. Pide uno nuevo desde la pantalla de inicio de sesión.",
             )
         conn.commit()
-        return {**_sesion(usuario), "mensaje": "¡Correo confirmado! Tu cuenta ya está activa."}
+        return _entrar(cursor, usuario, "¡Correo confirmado! Tu cuenta ya está activa.")
     except HTTPException:
         conn.rollback()
         raise
@@ -253,7 +297,7 @@ def aceptar_invitacion(peticion: PeticionAceptarInvitacion):
                 detail="La invitación no es válida o ya venció. Pide al administrador que te la reenvíe.",
             )
         conn.commit()
-        return {**_sesion(usuario), "mensaje": "¡Listo! Tu cuenta ya está activa."}
+        return _entrar(cursor, usuario, "¡Listo! Tu cuenta ya está activa.")
     except HTTPException:
         conn.rollback()
         raise
@@ -286,7 +330,169 @@ def iniciar_sesion(peticion: PeticionLogin):
             raise cuenta_de_baja()
         if not usuario["email_verificado"]:
             raise correo_sin_confirmar()
-        return _sesion(usuario)
+        return _entrar(cursor, usuario)
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def _comprobar_codigo(cursor, usuario: dict, codigo: str) -> str | None:
+    """
+    Comprueba un código TOTP o de respaldo y lo marca como usado. Devuelve "totp", "respaldo" o None.
+    Tras MAX_FALLOS_MFA códigos incorrectos seguidos, la cuenta no acepta códigos durante un rato.
+    """
+    if usuario["mfa_bloqueado"]:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Demasiados códigos incorrectos. Espera {MINUTOS_BLOQUEO_MFA} minutos e inténtalo de nuevo.",
+        )
+    secreto = descifrar(usuario["mfa_secreto"], _contexto_mfa(usuario["id"]))
+    paso = mfa.verificar_totp(secreto, codigo, usuario["mfa_ultimo_paso"])
+    if paso is not None:
+        # Solo si nadie usó ya ese intervalo (dos peticiones al mismo tiempo con el mismo código)
+        cursor.execute(
+            "UPDATE usuarios SET mfa_ultimo_paso = %s, mfa_fallos = 0 WHERE id = %s AND mfa_ultimo_paso < %s RETURNING id;",
+            (paso, usuario["id"], paso),
+        )
+        if cursor.fetchone():
+            return "totp"
+    elif usuario["mfa_activo"]:
+        restantes = mfa.usar_codigo_respaldo(codigo, usuario["mfa_respaldo"])
+        if restantes is not None:
+            cursor.execute(
+                "UPDATE usuarios SET mfa_respaldo = %s, mfa_fallos = 0 WHERE id = %s AND mfa_respaldo = %s RETURNING id;",
+                (restantes, usuario["id"], usuario["mfa_respaldo"]),
+            )
+            if cursor.fetchone():
+                return "respaldo"
+    cursor.execute(
+        """
+        UPDATE usuarios
+        SET mfa_fallos = CASE WHEN mfa_fallos + 1 >= %s THEN 0 ELSE mfa_fallos + 1 END,
+            mfa_bloqueado_hasta = CASE WHEN mfa_fallos + 1 >= %s THEN NOW() + %s * INTERVAL '1 minute'
+                                       ELSE mfa_bloqueado_hasta END
+        WHERE id = %s;
+        """,
+        (MAX_FALLOS_MFA, MAX_FALLOS_MFA, MINUTOS_BLOQUEO_MFA, usuario["id"]),
+    )
+    return None
+
+
+def _leer_usuario_mfa(cursor, usuario_id) -> dict | None:
+    cursor.execute(
+        """
+        SELECT id, nombre, email, rol, activo, email_verificado, mfa_activo, mfa_secreto, mfa_ultimo_paso,
+               mfa_respaldo, password_hash, COALESCE(mfa_bloqueado_hasta > NOW(), FALSE) AS mfa_bloqueado
+        FROM usuarios WHERE id::text = %s FOR UPDATE;
+        """,
+        (str(usuario_id),),
+    )
+    return cursor.fetchone()
+
+
+@router.post("/login/mfa")
+def iniciar_sesion_mfa(peticion: PeticionLoginMFA):
+    """Segundo paso del inicio de sesión: el código de la app autenticadora (o uno de respaldo)."""
+    datos = leer_token(peticion.desafio, (ALCANCE_MFA,))
+    if not datos:
+        raise HTTPException(status_code=401, detail="El tiempo para escribir el código terminó. Vuelve a iniciar sesión.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        usuario = _leer_usuario_mfa(cursor, datos["sub"])
+        if not usuario or not usuario["activo"] or not usuario["mfa_activo"]:
+            raise HTTPException(status_code=401, detail="Vuelve a iniciar sesión.")
+        tipo = _comprobar_codigo(cursor, usuario, peticion.codigo)
+        conn.commit()
+        if not tipo:
+            raise HTTPException(status_code=401, detail="El código no es correcto o ya se usó.")
+        respuesta = _sesion(usuario)
+        if tipo == "respaldo":
+            quedan = mfa.respaldo_restantes(_leer_usuario_mfa(cursor, usuario["id"])["mfa_respaldo"])
+            respuesta["mensaje"] = f"Entraste con un código de respaldo. Te quedan {quedan}."
+        return respuesta
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@router.post("/mfa/configurar")
+def configurar_mfa(usuario: dict = Depends(usuario_configurando_mfa)):
+    """
+    Crea el secreto (aún sin activar) y devuelve el QR para escanearlo con la app autenticadora.
+    Se activa hasta confirmar un código con /mfa/activar.
+    """
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        fila = _leer_usuario_mfa(cursor, usuario["id"])
+        if fila["mfa_activo"]:
+            raise HTTPException(status_code=409, detail="La verificación en dos pasos ya está activa.")
+        # Si ya hay uno pendiente se reutiliza: así abrir la pantalla dos veces no deja un QR viejo inservible
+        secreto = descifrar(fila["mfa_secreto"], _contexto_mfa(usuario["id"])) if fila["mfa_secreto"] else None
+        if not secreto:
+            secreto = mfa.nuevo_secreto()
+            cursor.execute(
+                "UPDATE usuarios SET mfa_secreto = %s, mfa_ultimo_paso = 0 WHERE id = %s;",
+                (cifrar(secreto, _contexto_mfa(usuario["id"])), usuario["id"]),
+            )
+        conn.commit()
+    finally:
+        cursor.close()
+        conn.close()
+    uri = mfa.uri_otpauth(secreto, usuario["email"])
+    return {"status": "success", "secreto": secreto, "uri": uri, "qr": mfa.qr_svg(uri)}
+
+
+@router.post("/mfa/activar")
+def activar_mfa(peticion: PeticionCodigoMFA, usuario: dict = Depends(usuario_configurando_mfa)):
+    """Confirma el primer código de la app y activa el segundo factor. Devuelve los códigos de respaldo (una sola vez)."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        fila = _leer_usuario_mfa(cursor, usuario["id"])
+        if fila["mfa_activo"]:
+            raise HTTPException(status_code=409, detail="La verificación en dos pasos ya está activa.")
+        if not fila["mfa_secreto"]:
+            raise HTTPException(status_code=409, detail="Primero escanea el código QR.")
+        if not _comprobar_codigo(cursor, fila, peticion.codigo):
+            conn.commit()
+            raise HTTPException(status_code=400, detail="El código no es correcto. Revisa la hora del teléfono y usa el código que aparece ahora.")
+        codigos, hashes = mfa.nuevos_codigos_respaldo()
+        cursor.execute("UPDATE usuarios SET mfa_activo = TRUE, mfa_respaldo = %s WHERE id = %s;", (hashes, usuario["id"]))
+        conn.commit()
+        activo = {**fila, "mfa_activo": True}
+        return {**_sesion(activo), "codigos_respaldo": codigos, "mensaje": "Verificación en dos pasos activada."}
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@router.post("/mfa/desactivar")
+def desactivar_mfa(peticion: PeticionDesactivarMFA, usuario: dict = Depends(usuario_actual)):
+    """Quita el segundo factor. Pide la contraseña y un código vigente. El administrador no puede quitarlo."""
+    if usuario["rol"] == "admin":
+        raise HTTPException(status_code=403, detail="La verificación en dos pasos es obligatoria para el administrador.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        fila = _leer_usuario_mfa(cursor, usuario["id"])
+        if not fila["mfa_activo"]:
+            raise HTTPException(status_code=409, detail="La verificación en dos pasos no está activa.")
+        if not verificar_contrasena(peticion.contrasena, fila["password_hash"]):
+            raise HTTPException(status_code=400, detail="La contraseña no es correcta.")
+        if not _comprobar_codigo(cursor, fila, peticion.codigo):
+            conn.commit()
+            raise HTTPException(status_code=400, detail="El código no es correcto o ya se usó.")
+        cursor.execute(
+            """
+            UPDATE usuarios SET mfa_activo = FALSE, mfa_secreto = NULL, mfa_respaldo = NULL, mfa_ultimo_paso = 0
+            WHERE id = %s;
+            """,
+            (usuario["id"],),
+        )
+        conn.commit()
+        return {**_sesion({**fila, "mfa_activo": False}), "mensaje": "Verificación en dos pasos desactivada."}
     finally:
         cursor.close()
         conn.close()

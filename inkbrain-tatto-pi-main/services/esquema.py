@@ -111,6 +111,17 @@ MIGRACIONES = [
     "CREATE INDEX IF NOT EXISTS citas_cliente ON citas (cliente_id);",
     # Huella SHA-256 de la imagen del diseño, para comprobar que no cambió
     "ALTER TABLE citas ADD COLUMN IF NOT EXISTS imagen_sha256 TEXT;",
+    # Verificación en dos pasos (TOTP): secreto cifrado, último intervalo usado (contra reuso),
+    # hashes de los códigos de respaldo y bloqueo temporal tras varios códigos incorrectos
+    """
+    ALTER TABLE usuarios
+        ADD COLUMN IF NOT EXISTS mfa_activo BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS mfa_secreto TEXT,
+        ADD COLUMN IF NOT EXISTS mfa_ultimo_paso BIGINT NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS mfa_respaldo TEXT,
+        ADD COLUMN IF NOT EXISTS mfa_fallos INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS mfa_bloqueado_hasta TIMESTAMP;
+    """,
 ]
 
 

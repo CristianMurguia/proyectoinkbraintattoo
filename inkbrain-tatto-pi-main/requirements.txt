@@ -19,6 +19,7 @@ pydantic==2.13.4
 pydantic_core==2.46.4
 PyJWT==2.15.1
 requests==2.34.2
+segno==1.6.6
 starlette==1.0.0
 typing-inspection==0.4.2
 typing_extensions==4.15.0
