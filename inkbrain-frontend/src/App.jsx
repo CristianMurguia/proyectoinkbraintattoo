@@ -17,6 +17,7 @@ import VistaEstudio from './views/VistaEstudio';
 import VistaAgendar from './views/VistaAgendar';
 import VistaAdminTatuadores from './views/VistaAdminTatuadores';
 import VistaVerificarComprobante from './views/VistaVerificarComprobante';
+import SeguridadModal from './components/SeguridadModal';
 import { VistaAgendaTatuador, VistaDisenosTatuador, VistaMisCitas } from './views/VistasListas';
 
 // Primera pestaña de cada rol (a donde lleva el logo y donde se entra al iniciar sesión).
@@ -117,6 +118,14 @@ export default function App() {
     setNotification({ id: Date.now(), msg: mensaje || `Hola, ${nueva.usuario.nombre}.` });
   }, []);
 
+  // Sesión nueva sin cambiar de pestaña (p. ej. al activar la verificación en dos pasos)
+  const actualizarSesion = useCallback((nueva, mensaje) => {
+    guardarSesion(nueva);
+    setSesion(nueva);
+    if (mensaje) setNotification({ id: Date.now(), msg: mensaje });
+  }, []);
+  const [viendoSeguridad, setViendoSeguridad] = useState(false);
+
   const cerrarSesion = useCallback((mensaje) => {
     borrarSesion();
     setSesion(null);
@@ -137,7 +146,10 @@ export default function App() {
     if (!token) return;
     apiFetch('/usuarios/yo', { token })
       .then((r) => setSesion((actual) => (actual?.token === token ? { ...actual, usuario: r.usuario } : actual)))
-      .catch((e) => { if (e.status === 401 || e.status === 403) cerrarSesion('Tu sesión terminó. Vuelve a iniciar sesión.'); });
+      .catch((e) => {
+        if (e.codigo === 'mfa_obligatorio') cerrarSesion('Por seguridad, el administrador debe activar la verificación en dos pasos. Inicia sesión para activarla.');
+        else if (e.status === 401 || e.status === 403) cerrarSesion('Tu sesión terminó. Vuelve a iniciar sesión.');
+      });
   }, [token, cerrarSesion]);
 
   const rolActual = user?.rol;
@@ -383,6 +395,7 @@ export default function App() {
         onNavigate={navigate}
         onHome={() => navigate(inicioDe(user.rol))}
         onLogout={handleLogout}
+        onSeguridad={() => setViendoSeguridad(true)}
         colorMode={modo}
         onToggleColorMode={alternar}
       />
@@ -450,6 +463,10 @@ export default function App() {
       </main>
 
       {tabs.length > 1 && <TabBar tabs={tabs} activeTab={tabActual} onNavigate={navigate} />}
+
+      {viendoSeguridad && (
+        <SeguridadModal usuario={user} token={token} onHide={() => setViendoSeguridad(false)} onSesion={actualizarSesion} />
+      )}
 
       {toast}
     </>
