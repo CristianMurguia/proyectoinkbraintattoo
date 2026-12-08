@@ -1,9 +1,10 @@
 # routers/usuarios.py
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
-from services import mfa
+from services import limites, mfa
+from services.limites import ENLACES_IP, LOGIN_CUENTA, LOGIN_IP, REENVIO_CUENTA, REENVIO_IP, REGISTRO_IP
 from services.cifrado import cifrar, descifrar
 from services.correo import enviar_correo_verificacion, enviar_invitacion, normalizar_correo
 from services.seguridad import (
@@ -135,12 +136,15 @@ def _contexto_mfa(usuario_id) -> str:
 
 
 @router.post("/registrar", status_code=201)
-def registrar_usuario(usuario: PeticionRegistrarUsuario):
+def registrar_usuario(usuario: PeticionRegistrarUsuario, request: Request):
     """
     Crea la cuenta sin activar y envía un enlace de confirmación al correo.
     Solo acepta correos bien escritos de dominios que existen y reciben mensajes.
     La cuenta no puede iniciar sesión hasta confirmar el correo.
     """
+    ip = limites.ip_de(request)
+    limites.comprobar((REGISTRO_IP, ip))
+    limites.anotar((REGISTRO_IP, ip))
     email = normalizar_correo(usuario.email)
     token, token_hash = nuevo_token_verificacion()
 
@@ -187,11 +191,13 @@ def registrar_usuario(usuario: PeticionRegistrarUsuario):
 
 
 @router.post("/verificar")
-def verificar_correo(peticion: PeticionVerificar, respuesta: Response, _: None = Depends(origen_permitido)):
+def verificar_correo(peticion: PeticionVerificar, request: Request, respuesta: Response, _: None = Depends(origen_permitido)):
     """
     Activa la cuenta con el token del enlace enviado por correo e inicia la sesión.
     El enlace sirve una sola vez y vence a las 24 horas.
     """
+    ip = limites.ip_de(request)
+    limites.comprobar((ENLACES_IP, ip))
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
@@ -207,6 +213,7 @@ def verificar_correo(peticion: PeticionVerificar, respuesta: Response, _: None =
         )
         usuario = cursor.fetchone()
         if not usuario:
+            limites.anotar((ENLACES_IP, ip))
             raise HTTPException(
                 status_code=400,
                 detail="El enlace no es válido o ya venció. Pide uno nuevo desde la pantalla de inicio de sesión.",
@@ -222,7 +229,7 @@ def verificar_correo(peticion: PeticionVerificar, respuesta: Response, _: None =
 
 
 @router.post("/reenviar-verificacion")
-def reenviar_verificacion(peticion: PeticionReenviar):
+def reenviar_verificacion(peticion: PeticionReenviar, request: Request):
     """
     Envía un enlace nuevo si la cuenta existe y no está confirmada. Responde lo mismo en todos los
     casos para no revelar qué correos están registrados, y limita a un envío por minuto.
@@ -231,6 +238,11 @@ def reenviar_verificacion(peticion: PeticionReenviar):
         "status": "success",
         "mensaje": "Si ese correo tiene una cuenta pendiente de confirmar, te enviamos un enlace nuevo.",
     }
+    ip = limites.ip_de(request)
+    correo_escrito = peticion.email.strip().lower()
+    # El límite por cuenta aplica exista o no la cuenta: así no revela qué correos están registrados
+    limites.comprobar((REENVIO_CUENTA, correo_escrito), (REENVIO_IP, ip))
+    limites.anotar((REENVIO_CUENTA, correo_escrito), (REENVIO_IP, ip))
     try:
         email = normalizar_correo(peticion.email)
     except HTTPException:
@@ -278,11 +290,13 @@ def reenviar_verificacion(peticion: PeticionReenviar):
 
 
 @router.post("/aceptar-invitacion")
-def aceptar_invitacion(peticion: PeticionAceptarInvitacion, respuesta: Response, _: None = Depends(origen_permitido)):
+def aceptar_invitacion(peticion: PeticionAceptarInvitacion, request: Request, respuesta: Response, _: None = Depends(origen_permitido)):
     """
     Una cuenta creada por el estudio (tatuador o administrador) elige su contraseña con el enlace de la
     invitación. Abrir ese enlace también confirma su correo, así que entra directo.
     """
+    ip = limites.ip_de(request)
+    limites.comprobar((ENLACES_IP, ip))
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
@@ -299,6 +313,7 @@ def aceptar_invitacion(peticion: PeticionAceptarInvitacion, respuesta: Response,
         )
         usuario = cursor.fetchone()
         if not usuario:
+            limites.anotar((ENLACES_IP, ip))
             raise HTTPException(
                 status_code=400,
                 detail="La invitación no es válida o ya venció. Pide al administrador que te la reenvíe.",
@@ -314,13 +329,17 @@ def aceptar_invitacion(peticion: PeticionAceptarInvitacion, respuesta: Response,
 
 
 @router.post("/login")
-def iniciar_sesion(peticion: PeticionLogin, respuesta: Response, _: None = Depends(origen_permitido)):
+def iniciar_sesion(peticion: PeticionLogin, request: Request, respuesta: Response, _: None = Depends(origen_permitido)):
     """
     Devuelve un token de sesión (válido 8 horas) solo si la contraseña es correcta y el correo
-    ya fue confirmado.
+    ya fue confirmado. Tras 5 contraseñas incorrectas en una cuenta (o 20 desde la misma IP) en
+    15 minutos, responde 429 hasta que pase la ventana, aunque la contraseña sea la correcta.
     """
     credenciales_invalidas = HTTPException(status_code=401, detail="Correo o contraseña incorrectos.")
     email = peticion.email.strip().lower()
+    ip = limites.ip_de(request)
+    # Antes de comprobar la contraseña: un bloqueo no gasta bcrypt ni revela si acertó
+    limites.comprobar((LOGIN_CUENTA, email), (LOGIN_IP, ip))
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -331,7 +350,9 @@ def iniciar_sesion(peticion: PeticionLogin, respuesta: Response, _: None = Depen
         )
         usuario = cursor.fetchone()
         if not verificar_contrasena(peticion.contrasena, usuario and usuario["password_hash"]):
+            limites.anotar((LOGIN_CUENTA, email), (LOGIN_IP, ip))
             raise credenciales_invalidas
+        limites.olvidar((LOGIN_CUENTA, email))
 
         if not usuario["activo"]:
             raise cuenta_de_baja()
@@ -398,8 +419,10 @@ def _leer_usuario_mfa(cursor, usuario_id) -> dict | None:
 
 
 @router.post("/login/mfa")
-def iniciar_sesion_mfa(peticion: PeticionLoginMFA, respuesta: Response, _: None = Depends(origen_permitido)):
+def iniciar_sesion_mfa(peticion: PeticionLoginMFA, request: Request, respuesta: Response, _: None = Depends(origen_permitido)):
     """Segundo paso del inicio de sesión: el código de la app autenticadora (o uno de respaldo)."""
+    ip = limites.ip_de(request)
+    limites.comprobar((ENLACES_IP, ip))
     datos = leer_token(peticion.desafio, (ALCANCE_MFA,))
     if not datos:
         raise HTTPException(status_code=401, detail="El tiempo para escribir el código terminó. Vuelve a iniciar sesión.")
@@ -412,6 +435,7 @@ def iniciar_sesion_mfa(peticion: PeticionLoginMFA, respuesta: Response, _: None 
         tipo = _comprobar_codigo(cursor, usuario, peticion.codigo)
         conn.commit()
         if not tipo:
+            limites.anotar((ENLACES_IP, ip))
             raise HTTPException(status_code=401, detail="El código no es correcto o ya se usó.")
         sesion = _sesion(usuario, respuesta)
         if tipo == "respaldo":

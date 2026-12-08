@@ -130,6 +130,14 @@ MIGRACIONES = [
         ADD COLUMN IF NOT EXISTS google_canje_expira TIMESTAMP;
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS usuarios_google_sub ON usuarios (google_sub) WHERE google_sub IS NOT NULL;",
+    # Límite de intentos en los endpoints de acceso (services/limites.py); la clave es un hash
+    """
+    CREATE TABLE IF NOT EXISTS intentos_acceso (
+        clave TEXT NOT NULL,
+        creado TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS intentos_acceso_clave ON intentos_acceso (clave, creado);",
 ]
 
 

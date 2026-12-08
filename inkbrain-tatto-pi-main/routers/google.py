@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from database import get_db_connection
 from routers.usuarios import _entrar
 from services.firmas import sesiones
+from services import limites
 from services.seguridad import contrasena_inutilizable, hash_token, origen_permitido
 
 router = APIRouter(prefix="/auth/google", tags=["Inicio de sesión con Google"])
@@ -203,8 +204,10 @@ class PeticionCanje(BaseModel):
 
 
 @router.post("/canjear")
-def canjear(peticion: PeticionCanje, respuesta_http: Response, _: None = Depends(origen_permitido)):
+def canjear(peticion: PeticionCanje, request: Request, respuesta_http: Response, _: None = Depends(origen_permitido)):
     """Cambia el código de un solo uso por la sesión (o por el paso del segundo factor, si lo tiene)."""
+    ip = limites.ip_de(request)
+    limites.comprobar((limites.ENLACES_IP, ip))
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
@@ -218,6 +221,7 @@ def canjear(peticion: PeticionCanje, respuesta_http: Response, _: None = Depends
         )
         usuario = cursor.fetchone()
         if not usuario:
+            limites.anotar((limites.ENLACES_IP, ip))
             raise HTTPException(status_code=400, detail="El inicio de sesión con Google venció. Inténtalo de nuevo.")
         resultado = _entrar(cursor, usuario, respuesta_http)
         conn.commit()
