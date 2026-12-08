@@ -68,3 +68,13 @@ export function verificarCorreo(token) {
   }
   return verificaciones.get(token);
 }
+
+// El código de vuelta de Google sirve una sola vez: si React monta la pantalla dos veces
+// (modo estricto en desarrollo), las dos esperan la misma petición.
+const canjesGoogle = new Map();
+export function canjearGoogle(codigo) {
+  if (!canjesGoogle.has(codigo)) {
+    canjesGoogle.set(codigo, apiFetch('/auth/google/canjear', { method: 'POST', body: { codigo } }));
+  }
+  return canjesGoogle.get(codigo);
+}

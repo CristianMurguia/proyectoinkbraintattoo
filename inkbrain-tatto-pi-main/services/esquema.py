@@ -122,6 +122,14 @@ MIGRACIONES = [
         ADD COLUMN IF NOT EXISTS mfa_fallos INTEGER NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS mfa_bloqueado_hasta TIMESTAMP;
     """,
+    # Inicio de sesión con Google: identificador de la cuenta de Google y código de un solo uso
+    """
+    ALTER TABLE usuarios
+        ADD COLUMN IF NOT EXISTS google_sub TEXT,
+        ADD COLUMN IF NOT EXISTS google_canje_hash TEXT,
+        ADD COLUMN IF NOT EXISTS google_canje_expira TIMESTAMP;
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS usuarios_google_sub ON usuarios (google_sub) WHERE google_sub IS NOT NULL;",
 ]
 
 
