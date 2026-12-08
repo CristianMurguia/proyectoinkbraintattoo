@@ -19,7 +19,7 @@ function CargandoCitas() {
 }
 
 // Vista 3 (cliente): sus citas. Puede cancelar las suyas que sigan activas.
-export function VistaMisCitas({ appointments, cargando = false, user, onCancel, onGoToStudio }) {
+export function VistaMisCitas({ appointments, cargando = false, user, onCancel, onComprobante, onGoToStudio }) {
   const [porCancelar, setPorCancelar] = useState(null);
   const citas = ordenarPorFecha(appointments);
 
@@ -51,6 +51,7 @@ export function VistaMisCitas({ appointments, cargando = false, user, onCancel, 
                 cita={cita}
                 mode="cliente"
                 onCancel={user && cita.cliente_id === user.id ? setPorCancelar : undefined}
+                onComprobante={onComprobante}
               />
             </Col>
           ))}

@@ -12,8 +12,10 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from database import get_db_connection
+from services.firmas import sesiones
 
-JWT_ALGORITMO = "HS256"
+# Los tokens se firman con Ed25519 (firma digital): ver services/firmas.py
+JWT_ALGORITMO = "EdDSA"
 HORAS_SESION = int(os.getenv("HORAS_SESION", "8"))
 HORAS_VALIDEZ_ENLACE = 24  # Se aplica en SQL (NOW() + INTERVAL) para usar el reloj de la BD
 HORAS_VALIDEZ_INVITACION = 72
@@ -48,12 +50,6 @@ def a_hora_estudio(fecha: datetime) -> datetime:
         return fecha.astimezone(ZONA_ESTUDIO).replace(tzinfo=None)
     return fecha
 
-JWT_SECRET = os.getenv("JWT_SECRET")
-if not JWT_SECRET:
-    # Sin secreto fijo las sesiones se invalidan al reiniciar el servidor. Sirve para desarrollo,
-    # pero en Render hay que definir JWT_SECRET.
-    JWT_SECRET = secrets.token_urlsafe(48)
-    print("AVISO: JWT_SECRET no está definido; se generó uno temporal. Defínelo en el archivo .env.")
 
 
 def validar_contrasena(valor: str) -> str:
@@ -113,7 +109,7 @@ def crear_token_sesion(usuario: dict) -> str:
         "iat": ahora,
         "exp": ahora + timedelta(hours=HORAS_SESION),
     }
-    return jwt.encode(datos, JWT_SECRET, algorithm=JWT_ALGORITMO)
+    return jwt.encode(datos, sesiones().privada, algorithm=JWT_ALGORITMO, headers={"kid": sesiones().kid})
 
 
 def usuario_publico(usuario: dict) -> dict:
@@ -142,7 +138,7 @@ def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(_
     if not credenciales:
         raise _NO_AUTORIZADO
     try:
-        datos = jwt.decode(credenciales.credentials, JWT_SECRET, algorithms=[JWT_ALGORITMO])
+        datos = jwt.decode(credenciales.credentials, sesiones().publica, algorithms=[JWT_ALGORITMO])
     except jwt.PyJWTError:
         raise _NO_AUTORIZADO
 

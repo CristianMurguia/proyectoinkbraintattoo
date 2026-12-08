@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Spinner } from 'react-bootstrap';
-import { Calendar, CalendarClock, CalendarX2, Check, Clock, Eye, ImageIcon, MapPin, Ruler, User, X } from 'lucide-react';
+import { Calendar, CalendarClock, CalendarX2, Check, Clock, Eye, FileCheck2, ImageIcon, MapPin, Ruler, User, X } from 'lucide-react';
 import { formatFecha, formatMXN } from '../lib/format';
 import { esActiva, yaPaso } from '../lib/agenda';
 import { StatusBadge } from './ui';
@@ -58,7 +58,7 @@ export function DesignPreview({ image, isReference, isGenerating }) {
 
 // Tarjeta de cita: el cliente ve al tatuador y puede cancelar las suyas;
 // el tatuador ve al cliente y puede confirmar, rechazar o reagendar.
-export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onReschedule, onCancel }) {
+export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onReschedule, onCancel, onComprobante }) {
   const esTatuador = mode === 'tatuador';
   const estado = String(cita.estado || '').toLowerCase();
   const activa = esActiva(cita) && !yaPaso(cita.fecha, cita.hora);
@@ -101,6 +101,17 @@ export function AppointmentCard({ cita, mode = 'cliente', onUpdateStatus, onResc
 
         {cita.motivo_reagenda && (
           <p className="t-footnote text-label-2 mb-0">Motivo del cambio: {cita.motivo_reagenda}</p>
+        )}
+
+        {!esTatuador && onComprobante && (
+          <Button
+            variant="tinted"
+            size="sm"
+            className="d-inline-flex align-items-center justify-content-center gap-1"
+            onClick={() => onComprobante(cita)}
+          >
+            <FileCheck2 size={16} aria-hidden="true" /> Comprobante firmado
+          </Button>
         )}
 
         {!esTatuador && onCancel && activa && (

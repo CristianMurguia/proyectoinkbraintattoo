@@ -543,6 +543,68 @@ describe('tatuador: ve el diseño completo del cliente', () => {
   });
 });
 
+describe('comprobantes firmados digitalmente', () => {
+  const DOC = {
+    comprobante: { folio: 'cita-u-ana-2030-03-05-14:00', cliente: 'Ana López', tatuador: 'Vale Thorne', fecha: '2030-03-05', hora: '14:00', cotizacion_mxn: 3250, estado: 'pendiente', emitido_en: '2026-12-07T20:00:00+00:00' },
+    firma: 'firma-ed25519', algoritmo: 'Ed25519', kid: 'comprobantes-abc',
+  };
+  let descargas;
+  beforeEach(() => {
+    descargas = [];
+    URL.createObjectURL = vi.fn(() => 'blob:comprobante');
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { descargas.push(this.download); });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('el cliente descarga el comprobante firmado de su cita', async () => {
+    const vale = { id: USUARIOS.tatuador.id, nombre: USUARIOS.tatuador.nombre };
+    const pedir = vi.fn(() => [200, DOC]);
+    conSesion('cliente', { 'GET /citas/cita-u-ana-2030-03-05-14:00/comprobante': pedir },
+      backendCitas([citaDe(USUARIOS.cliente, vale, { fecha: '2030-03-05', hora: '14:00' })]));
+    render(<App />);
+    fireEvent.click(within(screen.getAllByRole('navigation', { name: 'Secciones' })[1]).getByRole('button', { name: /Mis citas/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Comprobante firmado' }));
+    await waitFor(() => expect(descargas).toEqual(['comprobante-inkbrain-cita-u-a.json']));
+    expect(pedir).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Lleva la firma digital del estudio/)).toBeInTheDocument();
+  });
+
+  const subir = (contenido) => fireEvent.change(screen.getByLabelText(/Archivo del comprobante/), {
+    target: { files: [new File([contenido], 'comprobante.json', { type: 'application/json' })] },
+  });
+  const abrirComprobantes = async () => {
+    render(<App />);
+    fireEvent.click(within(screen.getAllByRole('navigation', { name: 'Secciones' })[1]).getByRole('button', { name: /Comprobantes/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Comprobantes' })).toBeInTheDocument();
+  };
+
+  it('el administrador verifica un comprobante auténtico y ve sus datos', async () => {
+    const verificar = vi.fn((cuerpo) => [200, { valido: true, motivo: 'La firma es auténtica.', comprobante: cuerpo.comprobante }]);
+    conSesion('admin', { 'GET /admin/tatuadores': [200, { tatuadores: [] }], 'POST /comprobantes/verificar': verificar });
+    await abrirComprobantes();
+    subir(JSON.stringify(DOC));
+    const alerta = await screen.findByText('Comprobante auténtico');
+    expect(verificar.mock.calls[0][0]).toEqual(DOC);
+    const resultado = alerta.closest('.alert');
+    expect(within(resultado).getByText('Ana López')).toBeInTheDocument();
+    expect(within(resultado).getByText('Vale Thorne')).toBeInTheDocument();
+  });
+
+  it('un comprobante alterado o un archivo cualquiera se marcan como no válidos', async () => {
+    const verificar = vi.fn(() => [200, { valido: false, motivo: 'La firma no coincide: el comprobante fue modificado o no lo emitió InkBrain.', comprobante: null }]);
+    conSesion('admin', { 'GET /admin/tatuadores': [200, { tatuadores: [] }], 'POST /comprobantes/verificar': verificar });
+    await abrirComprobantes();
+    subir(JSON.stringify({ ...DOC, comprobante: { ...DOC.comprobante, cotizacion_mxn: 1 } }));
+    expect(await screen.findByText('Comprobante no válido')).toBeInTheDocument();
+    expect(screen.getByText(/fue modificado/)).toBeInTheDocument();
+
+    subir('esto no es json');
+    expect(await screen.findByText('El archivo no es un comprobante de InkBrain.')).toBeInTheDocument();
+    expect(verificar).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('integridad de la imagen', () => {
   it('la huella SHA-256 coincide con la que calcula el servidor (Python hashlib)', async () => {
     expect(await huellaSHA256('data:image/png;base64,iVBORw0KGgo=')).toBe('e1e10747c2374f621aa59fefede6ef99dc6acdb41b267ab4af408d5529f89ea8');
@@ -577,7 +639,8 @@ describe('administrador: da de alta a los tatuadores', () => {
     expect(screen.getByText('Invitación enviada')).toBeInTheDocument();
     expect(screen.getByText('1 activo')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Diseña tu tatuaje' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('navigation', { name: 'Secciones' })).not.toBeInTheDocument();
+    const secciones = screen.getAllByRole('navigation', { name: 'Secciones' })[1];
+    expect(within(secciones).getAllByRole('button').map((b) => b.textContent)).toEqual(['Tatuadores', 'Comprobantes']);
     expect(screen.getByText('Administración del estudio')).toBeInTheDocument();
   });
 
