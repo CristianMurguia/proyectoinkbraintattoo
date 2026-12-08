@@ -27,7 +27,7 @@ const reemplazar = (lista, tatuador) =>
 
 // Vista del administrador: alta, edición, baja y reactivación de tatuadores; reasignación de las citas
 // de los dados de baja y eliminación definitiva (solo de los dados de baja sin citas pendientes).
-export default function VistaAdminTatuadores({ token, onNotify, onSesionVencida }) {
+export default function VistaAdminTatuadores({ onNotify, onSesionVencida }) {
   const [tatuadores, setTatuadores] = useState(null); // null = cargando
   const [errorCarga, setErrorCarga] = useState(null);
   const [form, setForm] = useState(FORM_VACIO);
@@ -47,7 +47,7 @@ export default function VistaAdminTatuadores({ token, onNotify, onSesionVencida 
     return false;
   }, [onSesionVencida]);
 
-  const cargar = useCallback(() => apiFetch('/admin/tatuadores', { token }), [token]);
+  const cargar = useCallback(() => apiFetch('/admin/tatuadores'), []);
 
   useEffect(() => {
     let vigente = true;
@@ -85,7 +85,6 @@ export default function VistaAdminTatuadores({ token, onNotify, onSesionVencida 
     try {
       const r = await apiFetch('/admin/tatuadores', {
         method: 'POST',
-        token,
         body: { nombre: form.nombre, email: form.email, especialidad: form.especialidad || null, tarifa_base: tarifa },
       });
       setTatuadores((lista) => reemplazar(lista || [], r.tatuador));
@@ -103,7 +102,7 @@ export default function VistaAdminTatuadores({ token, onNotify, onSesionVencida 
   const accion = async (tatuador, ruta, method, body, avisarError = true) => {
     setOcupado(tatuador.id);
     try {
-      const r = await apiFetch(`/admin/tatuadores/${tatuador.id}${ruta ? `/${ruta}` : ''}`, { method, token, body });
+      const r = await apiFetch(`/admin/tatuadores/${tatuador.id}${ruta ? `/${ruta}` : ''}`, { method, body });
       if (method === 'DELETE') setTatuadores((lista) => lista.filter((t) => t.id !== tatuador.id));
       else if (r.tatuador) setTatuadores((lista) => reemplazar(lista, r.tatuador));
       onNotify(r.mensaje);
@@ -313,7 +312,6 @@ export default function VistaAdminTatuadores({ token, onNotify, onSesionVencida 
           key={porReasignar.id}
           tatuador={porReasignar}
           disponibles={(tatuadores || []).filter((t) => t.estado === 'activo' && t.id !== porReasignar.id)}
-          token={token}
           onHide={() => setPorReasignar(null)}
           onReasignada={citaReasignada}
         />

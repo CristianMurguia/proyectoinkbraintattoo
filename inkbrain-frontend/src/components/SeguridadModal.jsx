@@ -6,7 +6,7 @@ import ConfigurarMFA from './ConfigurarMFA';
 
 // Verificación en dos pasos desde la app: activarla, o quitarla con la contraseña y un código.
 // Para el administrador es obligatoria, así que no se puede quitar.
-export default function SeguridadModal({ usuario, token, onHide, onSesion }) {
+export default function SeguridadModal({ usuario, onHide, onSesion }) {
   const [activando, setActivando] = useState(false);
   const [form, setForm] = useState({ contrasena: '', codigo: '' });
   const [error, setError] = useState(null);
@@ -18,7 +18,7 @@ export default function SeguridadModal({ usuario, token, onHide, onSesion }) {
     setEnviando(true);
     setError(null);
     try {
-      const r = await apiFetch('/usuarios/mfa/desactivar', { method: 'POST', token, body: form });
+      const r = await apiFetch('/usuarios/mfa/desactivar', { method: 'POST', body: form });
       onSesion(r, r.mensaje);
       onHide();
     } catch (err) {
@@ -61,7 +61,7 @@ export default function SeguridadModal({ usuario, token, onHide, onSesion }) {
             )}
           </>
         ) : activando ? (
-          <ConfigurarMFA token={token} onListo={(r) => { onSesion(r, r.mensaje); onHide(); }} />
+          <ConfigurarMFA onListo={(r) => { onSesion(r, r.mensaje); onHide(); }} />
         ) : (
           <>
             <p className="t-body mb-0">

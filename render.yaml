@@ -61,6 +61,11 @@ services:
       - key: VITE_API_URL
         sync: false
     routes:
+      # La app llama a la API por /api/* en su mismo dominio: Render la reenvía a la API. Así la
+      # cookie de sesión (HttpOnly, SameSite=Strict) es del mismo sitio. Debe ir antes que /*.
+      - type: rewrite
+        source: /api/*
+        destination: https://inkbrain-api.onrender.com/*
       - type: rewrite
         source: /*
         destination: /index.html

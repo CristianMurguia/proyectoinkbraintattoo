@@ -10,17 +10,38 @@ import PoliticaPrivacidad from './views/PoliticaPrivacidad';
 
 // Simula la API: cada ruta 'MÉTODO /ruta' responde [status, cuerpo]. Si ninguna coincide, se pregunta a
 // `backend.manejar` (rutas con ids); si tampoco responde, falla como si no hubiera servidor.
+// Simula las cookies del navegador: la sesión (HttpOnly, la app no la ve) y el token CSRF.
+// En las respuestas simuladas, un campo "token" significa "el servidor puso la cookie de sesión":
+// se guarda aquí y se quita del JSON, como pasa en la API real.
+let cookieSesion = null;
+const CSRF = 'csrf-de-prueba';
+function ponerCookies(token) {
+  cookieSesion = token;
+  document.cookie = token ? `inkbrain_csrf=${CSRF}; path=/` : 'inkbrain_csrf=; max-age=0; path=/';
+}
+
 function simularApi(rutas = {}, backend = null) {
   global.fetch = vi.fn((url, opciones = {}) => {
     const metodo = opciones.method || 'GET';
-    const ruta = new URL(url).pathname;
+    const ruta = new URL(url, 'http://localhost').pathname.replace(/^\/api/, '');
     const cuerpo = JSON.parse(opciones.body || 'null');
+    // Lo que "ve" el servidor: la cabecera Authorization del desafío, o la cookie de sesión
+    const opcionesServidor = opciones.headers?.Authorization || !cookieSesion
+      ? opciones
+      : { ...opciones, headers: { ...opciones.headers, Authorization: `Bearer ${cookieSesion}` } };
+    if (metodo === 'POST' && ruta === '/usuarios/logout') ponerCookies(null);
     const respuesta = rutas[`${metodo} ${ruta}`];
     const resultado = respuesta
-      ? (typeof respuesta === 'function' ? respuesta(cuerpo, opciones) : respuesta)
-      : backend?.manejar(metodo, ruta, cuerpo, url, opciones);
+      ? (typeof respuesta === 'function' ? respuesta(cuerpo, opcionesServidor) : respuesta)
+      : backend?.manejar(metodo, ruta, cuerpo, url, opcionesServidor);
     if (!resultado) return Promise.reject(new Error('sin backend'));
-    const [status, datos] = resultado;
+    const [status, original] = resultado;
+    let datos = original;
+    if (status < 400 && original?.token && original?.usuario) {
+      const { token, ...resto } = original;
+      ponerCookies(token);
+      datos = { ...resto, csrf: CSRF };
+    }
     return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(datos) });
   });
 }
@@ -57,7 +78,7 @@ function backendCitas(iniciales = []) {
       }
       let m = /^\/citas\/tatuador\/([^/]+)\/agenda$/.exec(ruta);
       if (metodo === 'GET' && m) {
-        const fecha = new URL(url).searchParams.get('fecha');
+        const fecha = new URL(url, 'http://localhost').searchParams.get('fecha');
         const ocupados = citas.filter((c) => c.tatuador_id === m[1] && esActiva(c) && c.fecha === fecha);
         return [200, { horarios_ocupados: ocupados.map((c) => ({ cita_id: c.id, fecha: c.fecha, hora: c.hora, duracion_horas: c.duracion_horas, estado: c.estado })) }];
       }
@@ -107,7 +128,8 @@ const citaDe = (cliente, tatuador, datos) => ({
 // Deja una sesión guardada (como si ya hubiera iniciado sesión antes) y la API la acepta.
 function conSesion(rol, rutas = {}, backend = backendCitas()) {
   const usuario = USUARIOS[rol];
-  localStorage.setItem('inkbrain.sesion', JSON.stringify({ token: `token-${rol}`, usuario }));
+  localStorage.setItem('inkbrain.sesion', JSON.stringify({ usuario }));
+  ponerCookies(`token-${rol}`);
   simularApi({
     'GET /usuarios/yo': [200, { usuario }],
     'GET /tatuadores/': [200, { tatuadores: TATUADORES_API }],
@@ -118,6 +140,7 @@ function conSesion(rol, rutas = {}, backend = backendCitas()) {
 
 afterEach(() => {
   localStorage.clear();
+  ponerCookies(null);
   window.history.replaceState(null, '', '/');
 });
 
@@ -231,7 +254,9 @@ describe('acceso: solo se entra con correo confirmado', () => {
     expect(verificar).toHaveBeenCalledTimes(1);
     expect(verificar.mock.calls[0][0]).toEqual({ token: 'token-del-correo-123456789' });
     expect(window.location.search).toBe('');
-    expect(JSON.parse(localStorage.getItem('inkbrain.sesion')).token).toBe('t-nuevo');
+    // El token de sesión ya no se guarda en localStorage (va en la cookie HttpOnly)
+    expect(JSON.parse(localStorage.getItem('inkbrain.sesion'))).toEqual({ usuario: USUARIOS.cliente });
+    expect(cookieSesion).toBe('t-nuevo');
   });
 
   it('un enlace vencido muestra el error y deja pedir otro', async () => {
@@ -259,12 +284,26 @@ describe('acceso: solo se entra con correo confirmado', () => {
     expect(localStorage.getItem('inkbrain.sesion')).toBeNull();
   });
 
+  it('una sesión vieja con el token en localStorage ya no se usa: la sesión es la cookie', async () => {
+    localStorage.setItem('inkbrain.sesion', JSON.stringify({ token: 'token-viejo', usuario: USUARIOS.cliente }));
+    simularApi({ 'GET /usuarios/yo': [401, { detail: 'Inicia sesión para continuar.' }] });
+    render(<App />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Inicia sesión' })).toBeInTheDocument();
+    expect(global.fetch.mock.calls.every(([, o]) => !o?.headers?.Authorization)).toBe(true);
+    expect(localStorage.getItem('inkbrain.sesion')).toBeNull();
+  });
+
   it('cerrar sesión regresa a la pantalla de acceso', async () => {
     conSesion('cliente');
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /Cuenta de Ana López/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Cerrar sesión/ }));
     expect(screen.getByRole('heading', { level: 1, name: 'Inicia sesión' })).toBeInTheDocument();
+    // La cookie HttpOnly solo la puede borrar el servidor: se le pide con POST /usuarios/logout
+    const logout = global.fetch.mock.calls.find(([u]) => u === '/api/usuarios/logout');
+    expect(logout[1].method).toBe('POST');
+    expect(logout[1].headers['X-CSRF-Token']).toBe('csrf-de-prueba');
+    expect(cookieSesion).toBeNull();
     expect(localStorage.getItem('inkbrain.sesion')).toBeNull();
   });
 });
@@ -292,7 +331,11 @@ describe('App con sesión de cliente', () => {
     ]);
     expect(screen.queryByText('Kaelen Vance')).not.toBeInTheDocument();
     expect(screen.queryByText('Sora Takahashi')).not.toBeInTheDocument();
-    expect(global.fetch.mock.calls.find(([url]) => url.endsWith('/tatuadores/'))[1].headers.Authorization).toBe('Bearer token-cliente');
+    // La sesión va en la cookie HttpOnly: la app no manda el token, solo pide /api del mismo origen
+    const [url, opciones] = global.fetch.mock.calls.find(([u]) => u.endsWith('/tatuadores/'));
+    expect(url).toBe('/api/tatuadores/');
+    expect(opciones.credentials).toBe('same-origin');
+    expect(opciones.headers.Authorization).toBeUndefined();
   });
 
   it('sin tatuadores dados de alta no deja agendar', async () => {
@@ -705,7 +748,8 @@ describe('verificación en dos pasos (TOTP)', () => {
     fireEvent.click(screen.getByLabelText(/Ya guardé mis códigos/));
     fireEvent.click(continuar);
     expect(await screen.findByRole('heading', { level: 1, name: 'Tatuadores' })).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem('inkbrain.sesion')).token).toBe('token-admin');
+    expect(cookieSesion).toBe('token-admin');
+    expect(localStorage.getItem('inkbrain.sesion')).not.toContain('token');
   });
 
   it('una sesión vieja de administrador sin segundo factor se cierra con un aviso', async () => {
@@ -871,7 +915,8 @@ describe('administrador: da de alta a los tatuadores', () => {
 
     expect(await screen.findByText('Sora Takahashi')).toBeInTheDocument();
     expect(alta.mock.calls[0][0]).toEqual({ nombre: 'Sora Takahashi', email: 'sora@gmail.com', especialidad: 'Irezumi', tarifa_base: 1100 });
-    expect(alta.mock.calls[0][1].headers.Authorization).toBe('Bearer token-admin');
+    // Petición que cambia datos: lleva el token CSRF de la cookie en la cabecera
+    expect(alta.mock.calls[0][1].headers['X-CSRF-Token']).toBe('csrf-de-prueba');
     expect(screen.getByText(/invitación para que active su cuenta/)).toBeInTheDocument();
     expect(screen.getByLabelText('Nombre completo')).toHaveValue('');
   });

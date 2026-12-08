@@ -1,5 +1,5 @@
 # routers/usuarios.py
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 
 from database import get_db_connection
@@ -9,6 +9,10 @@ from services.correo import enviar_correo_verificacion, enviar_invitacion, norma
 from services.seguridad import (
     ALCANCE_CONFIGURAR_MFA,
     ALCANCE_MFA,
+    borrar_cookies_sesion,
+    nuevo_token_csrf,
+    origen_permitido,
+    poner_cookies_sesion,
     correo_sin_confirmar,
     crear_token_desafio,
     leer_token,
@@ -102,11 +106,14 @@ MAX_FALLOS_MFA = 5
 MINUTOS_BLOQUEO_MFA = 10
 
 
-def _sesion(usuario: dict) -> dict:
-    return {"status": "success", "token": crear_token_sesion(usuario), "usuario": usuario_publico(usuario)}
+def _sesion(usuario: dict, respuesta: Response) -> dict:
+    """Abre la sesión: el token va en la cookie HttpOnly, nunca en el cuerpo (el JavaScript no lo ve)."""
+    csrf = nuevo_token_csrf()
+    poner_cookies_sesion(respuesta, crear_token_sesion(usuario, csrf), csrf)
+    return {"status": "success", "usuario": usuario_publico(usuario), "csrf": csrf}
 
 
-def _entrar(cursor, usuario: dict, mensaje: str | None = None) -> dict:
+def _entrar(cursor, usuario: dict, respuesta: Response, mensaje: str | None = None) -> dict:
     """
     Después de comprobar la contraseña (o el enlace del correo): si la cuenta tiene verificación en dos
     pasos, en lugar de la sesión devuelve un desafío para pedir el código. Un administrador sin segundo
@@ -120,7 +127,7 @@ def _entrar(cursor, usuario: dict, mensaje: str | None = None) -> dict:
         return {"status": "mfa_requerido", "mfa_requerido": True, "desafio": crear_token_desafio(usuario, ALCANCE_MFA), "usuario": publico, **extra}
     if str(usuario["rol"]).lower() == "admin":
         return {"status": "configurar_mfa", "configurar_mfa": True, "desafio": crear_token_desafio(usuario, ALCANCE_CONFIGURAR_MFA), "usuario": publico, **extra}
-    return {**_sesion(usuario), **extra}
+    return {**_sesion(usuario, respuesta), **extra}
 
 
 def _contexto_mfa(usuario_id) -> str:
@@ -180,7 +187,7 @@ def registrar_usuario(usuario: PeticionRegistrarUsuario):
 
 
 @router.post("/verificar")
-def verificar_correo(peticion: PeticionVerificar):
+def verificar_correo(peticion: PeticionVerificar, respuesta: Response, _: None = Depends(origen_permitido)):
     """
     Activa la cuenta con el token del enlace enviado por correo e inicia la sesión.
     El enlace sirve una sola vez y vence a las 24 horas.
@@ -205,7 +212,7 @@ def verificar_correo(peticion: PeticionVerificar):
                 detail="El enlace no es válido o ya venció. Pide uno nuevo desde la pantalla de inicio de sesión.",
             )
         conn.commit()
-        return _entrar(cursor, usuario, "¡Correo confirmado! Tu cuenta ya está activa.")
+        return _entrar(cursor, usuario, respuesta, "¡Correo confirmado! Tu cuenta ya está activa.")
     except HTTPException:
         conn.rollback()
         raise
@@ -271,7 +278,7 @@ def reenviar_verificacion(peticion: PeticionReenviar):
 
 
 @router.post("/aceptar-invitacion")
-def aceptar_invitacion(peticion: PeticionAceptarInvitacion):
+def aceptar_invitacion(peticion: PeticionAceptarInvitacion, respuesta: Response, _: None = Depends(origen_permitido)):
     """
     Una cuenta creada por el estudio (tatuador o administrador) elige su contraseña con el enlace de la
     invitación. Abrir ese enlace también confirma su correo, así que entra directo.
@@ -297,7 +304,7 @@ def aceptar_invitacion(peticion: PeticionAceptarInvitacion):
                 detail="La invitación no es válida o ya venció. Pide al administrador que te la reenvíe.",
             )
         conn.commit()
-        return _entrar(cursor, usuario, "¡Listo! Tu cuenta ya está activa.")
+        return _entrar(cursor, usuario, respuesta, "¡Listo! Tu cuenta ya está activa.")
     except HTTPException:
         conn.rollback()
         raise
@@ -307,7 +314,7 @@ def aceptar_invitacion(peticion: PeticionAceptarInvitacion):
 
 
 @router.post("/login")
-def iniciar_sesion(peticion: PeticionLogin):
+def iniciar_sesion(peticion: PeticionLogin, respuesta: Response, _: None = Depends(origen_permitido)):
     """
     Devuelve un token de sesión (válido 8 horas) solo si la contraseña es correcta y el correo
     ya fue confirmado.
@@ -330,7 +337,7 @@ def iniciar_sesion(peticion: PeticionLogin):
             raise cuenta_de_baja()
         if not usuario["email_verificado"]:
             raise correo_sin_confirmar()
-        return _entrar(cursor, usuario)
+        return _entrar(cursor, usuario, respuesta)
     finally:
         cursor.close()
         conn.close()
@@ -391,7 +398,7 @@ def _leer_usuario_mfa(cursor, usuario_id) -> dict | None:
 
 
 @router.post("/login/mfa")
-def iniciar_sesion_mfa(peticion: PeticionLoginMFA):
+def iniciar_sesion_mfa(peticion: PeticionLoginMFA, respuesta: Response, _: None = Depends(origen_permitido)):
     """Segundo paso del inicio de sesión: el código de la app autenticadora (o uno de respaldo)."""
     datos = leer_token(peticion.desafio, (ALCANCE_MFA,))
     if not datos:
@@ -406,11 +413,11 @@ def iniciar_sesion_mfa(peticion: PeticionLoginMFA):
         conn.commit()
         if not tipo:
             raise HTTPException(status_code=401, detail="El código no es correcto o ya se usó.")
-        respuesta = _sesion(usuario)
+        sesion = _sesion(usuario, respuesta)
         if tipo == "respaldo":
             quedan = mfa.respaldo_restantes(_leer_usuario_mfa(cursor, usuario["id"])["mfa_respaldo"])
-            respuesta["mensaje"] = f"Entraste con un código de respaldo. Te quedan {quedan}."
-        return respuesta
+            sesion["mensaje"] = f"Entraste con un código de respaldo. Te quedan {quedan}."
+        return sesion
     finally:
         cursor.close()
         conn.close()
@@ -445,7 +452,7 @@ def configurar_mfa(usuario: dict = Depends(usuario_configurando_mfa)):
 
 
 @router.post("/mfa/activar")
-def activar_mfa(peticion: PeticionCodigoMFA, usuario: dict = Depends(usuario_configurando_mfa)):
+def activar_mfa(peticion: PeticionCodigoMFA, respuesta: Response, usuario: dict = Depends(usuario_configurando_mfa)):
     """Confirma el primer código de la app y activa el segundo factor. Devuelve los códigos de respaldo (una sola vez)."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -462,14 +469,14 @@ def activar_mfa(peticion: PeticionCodigoMFA, usuario: dict = Depends(usuario_con
         cursor.execute("UPDATE usuarios SET mfa_activo = TRUE, mfa_respaldo = %s WHERE id = %s;", (hashes, usuario["id"]))
         conn.commit()
         activo = {**fila, "mfa_activo": True}
-        return {**_sesion(activo), "codigos_respaldo": codigos, "mensaje": "Verificación en dos pasos activada."}
+        return {**_sesion(activo, respuesta), "codigos_respaldo": codigos, "mensaje": "Verificación en dos pasos activada."}
     finally:
         cursor.close()
         conn.close()
 
 
 @router.post("/mfa/desactivar")
-def desactivar_mfa(peticion: PeticionDesactivarMFA, usuario: dict = Depends(usuario_actual)):
+def desactivar_mfa(peticion: PeticionDesactivarMFA, respuesta: Response, usuario: dict = Depends(usuario_actual)):
     """Quita el segundo factor. Pide la contraseña y un código vigente. El administrador no puede quitarlo."""
     if usuario["rol"] == "admin":
         raise HTTPException(status_code=403, detail="La verificación en dos pasos es obligatoria para el administrador.")
@@ -492,10 +499,17 @@ def desactivar_mfa(peticion: PeticionDesactivarMFA, usuario: dict = Depends(usua
             (usuario["id"],),
         )
         conn.commit()
-        return {**_sesion({**fila, "mfa_activo": False}), "mensaje": "Verificación en dos pasos desactivada."}
+        return {**_sesion({**fila, "mfa_activo": False}, respuesta), "mensaje": "Verificación en dos pasos desactivada."}
     finally:
         cursor.close()
         conn.close()
+
+
+@router.post("/logout")
+def cerrar_sesion(respuesta: Response):
+    """Borra las cookies de sesión (el JavaScript no puede borrar la cookie HttpOnly por su cuenta)."""
+    borrar_cookies_sesion(respuesta)
+    return {"status": "success", "mensaje": "Sesión cerrada."}
 
 
 @router.get("/yo")
