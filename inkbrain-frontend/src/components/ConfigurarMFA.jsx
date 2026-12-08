@@ -4,8 +4,8 @@ import { Download } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 // Activa la verificación en dos pasos: escanear el QR con una app autenticadora, escribir el primer
-// código y guardar los códigos de respaldo. `token` es la sesión o el desafío del administrador que
-// aún no la tiene. Al terminar llama a onListo con la sesión nueva que devuelve la API.
+// código y guardar los códigos de respaldo. `token` es el desafío del administrador que aún no la
+// tiene; desde la app no hace falta (va la cookie de sesión). Al terminar llama a onListo con la sesión nueva que devuelve la API.
 export default function ConfigurarMFA({ token, onListo }) {
   const [datos, setDatos] = useState(null);
   const [codigo, setCodigo] = useState('');

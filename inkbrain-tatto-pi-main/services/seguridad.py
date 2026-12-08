@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from database import get_db_connection
@@ -110,7 +110,7 @@ ALCANCE_CONFIGURAR_MFA = "configurar_mfa"
 MINUTOS_DESAFIO = {ALCANCE_MFA: 5, ALCANCE_CONFIGURAR_MFA: 15}
 
 
-def _crear_token(usuario: dict, alcance: str, duracion: timedelta) -> str:
+def _crear_token(usuario: dict, alcance: str, duracion: timedelta, csrf: str | None = None) -> str:
     ahora = datetime.now(timezone.utc)
     datos = {
         "sub": str(usuario["id"]),
@@ -119,11 +119,13 @@ def _crear_token(usuario: dict, alcance: str, duracion: timedelta) -> str:
         "iat": ahora,
         "exp": ahora + duracion,
     }
+    if csrf:
+        datos["csrf"] = csrf
     return jwt.encode(datos, sesiones().privada, algorithm=JWT_ALGORITMO, headers={"kid": sesiones().kid})
 
 
-def crear_token_sesion(usuario: dict) -> str:
-    return _crear_token(usuario, ALCANCE_SESION, timedelta(hours=HORAS_SESION))
+def crear_token_sesion(usuario: dict, csrf: str | None = None) -> str:
+    return _crear_token(usuario, ALCANCE_SESION, timedelta(hours=HORAS_SESION), csrf)
 
 
 def crear_token_desafio(usuario: dict, alcance: str) -> str:
@@ -152,6 +154,72 @@ def usuario_publico(usuario: dict) -> dict:
 
 _bearer = HTTPBearer(auto_error=False)
 
+# --- Sesión en cookie + protección CSRF ------------------------------------------------------------
+# El navegador guarda la sesión en una cookie HttpOnly (el JavaScript de la página no la puede leer,
+# así un XSS no puede robarla), Secure (solo por HTTPS) y SameSite=Strict (no se envía en peticiones
+# que empiezan en otro sitio). El frontend llama a la API por /api/* desde su mismo dominio.
+#
+# CSRF: "doble envío firmado". Al iniciar sesión se crea un token aleatorio que va (1) dentro del JWT
+# firmado de la cookie de sesión y (2) en una cookie legible por el frontend. En cada petición que
+# cambia datos (POST, PATCH, PUT, DELETE) el frontend lo copia en la cabecera X-CSRF-Token y el
+# servidor comprueba que coincide con el del JWT. Otro sitio no puede leerlo ni poner esa cabecera.
+# Además se rechaza cualquier Origin que no sea el del frontend.
+#
+# Los clientes que no son navegador (scripts, pruebas) pueden seguir usando "Authorization: Bearer":
+# esa cabecera nunca la agrega el navegador por su cuenta, así que no necesita token CSRF.
+COOKIE_SESION = "inkbrain_sesion"
+COOKIE_CSRF = "inkbrain_csrf"
+CABECERA_CSRF = "X-CSRF-Token"
+COOKIES_SEGURAS = os.getenv("COOKIES_SEGURAS", "1") != "0"
+RUTA_COOKIE_SESION = os.getenv("RUTA_COOKIE_SESION", "/api")
+METODOS_SEGUROS = {"GET", "HEAD", "OPTIONS"}
+ORIGENES_PERMITIDOS = {o.strip().rstrip("/") for o in os.getenv("FRONTEND_URL", "http://localhost:5173").split(",") if o.strip()}
+
+
+def nuevo_token_csrf() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def poner_cookies_sesion(respuesta: Response, token: str, csrf: str) -> None:
+    duracion = HORAS_SESION * 3600
+    respuesta.set_cookie(COOKIE_SESION, token, max_age=duracion, path=RUTA_COOKIE_SESION,
+                         httponly=True, secure=COOKIES_SEGURAS, samesite="strict")
+    # Legible por el frontend (no HttpOnly) para copiarla en la cabecera; sola no sirve de nada
+    respuesta.set_cookie(COOKIE_CSRF, csrf, max_age=duracion, path="/",
+                         httponly=False, secure=COOKIES_SEGURAS, samesite="strict")
+
+
+def borrar_cookies_sesion(respuesta: Response) -> None:
+    respuesta.delete_cookie(COOKIE_SESION, path=RUTA_COOKIE_SESION, httponly=True, secure=COOKIES_SEGURAS, samesite="strict")
+    respuesta.delete_cookie(COOKIE_CSRF, path="/", secure=COOKIES_SEGURAS, samesite="strict")
+
+
+def _error_csrf() -> HTTPException:
+    return error_con_codigo(403, "csrf_invalido", "La solicitud no pasó la verificación de seguridad. Recarga la página e inténtalo de nuevo.")
+
+
+def _token_de_la_peticion(request: Request, credenciales: HTTPAuthorizationCredentials | None) -> tuple[str | None, bool]:
+    """(token, viene_de_cookie)."""
+    if credenciales:
+        return credenciales.credentials, False
+    return request.cookies.get(COOKIE_SESION), True
+
+
+def origen_permitido(request: Request) -> None:
+    """Para los endpoints que abren sesión: rechaza peticiones que vienen de otra página (login CSRF)."""
+    origen = request.headers.get("origin")
+    if origen and origen.rstrip("/") not in ORIGENES_PERMITIDOS:
+        raise _error_csrf()
+
+
+def _comprobar_csrf(request: Request, datos: dict) -> None:
+    if request.method in METODOS_SEGUROS:
+        return
+    origen_permitido(request)
+    enviado, esperado = request.headers.get(CABECERA_CSRF, ""), datos.get("csrf") or ""
+    if not esperado or not secrets.compare_digest(enviado, esperado):
+        raise _error_csrf()
+
 _NO_AUTORIZADO = HTTPException(
     status_code=401,
     detail="Inicia sesión para continuar.",
@@ -159,14 +227,18 @@ _NO_AUTORIZADO = HTTPException(
 )
 
 
-def _usuario_del_token(credenciales: HTTPAuthorizationCredentials | None, alcances: tuple[str, ...]) -> dict:
+def _usuario_del_token(request: Request, credenciales: HTTPAuthorizationCredentials | None, alcances: tuple[str, ...]) -> dict:
     """
-    Valida el token y vuelve a leer al usuario de la BD, así una cuenta borrada, dada de baja o sin
-    correo confirmado deja de tener acceso aunque su token siga vigente.
+    Valida el token (de la cookie o de la cabecera Authorization) y vuelve a leer al usuario de la BD,
+    así una cuenta borrada, dada de baja o sin correo confirmado deja de tener acceso aunque su token
+    siga vigente. Con la cookie, las peticiones que cambian datos deben traer el token CSRF.
     """
-    datos = leer_token(credenciales.credentials, alcances) if credenciales else None
+    token, de_cookie = _token_de_la_peticion(request, credenciales)
+    datos = leer_token(token, alcances) if token else None
     if not datos:
         raise _NO_AUTORIZADO
+    if de_cookie:
+        _comprobar_csrf(request, datos)
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -192,14 +264,14 @@ def _usuario_del_token(credenciales: HTTPAuthorizationCredentials | None, alcanc
     return {**usuario_publico(usuario), "alcance": datos.get("alcance", ALCANCE_SESION)}
 
 
-def usuario_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
+def usuario_actual(request: Request, credenciales: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
     """Dependencia para endpoints protegidos: solo acepta tokens de sesión completa."""
-    return _usuario_del_token(credenciales, (ALCANCE_SESION,))
+    return _usuario_del_token(request, credenciales, (ALCANCE_SESION,))
 
 
-def usuario_configurando_mfa(credenciales: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
+def usuario_configurando_mfa(request: Request, credenciales: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
     """Para activar el segundo factor: con sesión completa o con el token del administrador que aún no lo tiene."""
-    return _usuario_del_token(credenciales, (ALCANCE_SESION, ALCANCE_CONFIGURAR_MFA))
+    return _usuario_del_token(request, credenciales, (ALCANCE_SESION, ALCANCE_CONFIGURAR_MFA))
 
 
 def requiere_rol(*roles: str):

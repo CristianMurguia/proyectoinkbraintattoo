@@ -138,27 +138,30 @@ export default function App() {
     setNotification({ id: Date.now(), msg: mensaje });
   }, []);
 
-  const handleLogout = () => cerrarSesion('Sesión cerrada');
+  const handleLogout = () => {
+    apiFetch('/usuarios/logout', { method: 'POST' }).catch(() => {});
+    cerrarSesion('Sesión cerrada');
+  };
 
   // Comprueba con la API que la sesión guardada siga siendo válida (no vencida ni revocada).
-  const token = sesion?.token;
+  const sesionId = sesion?.usuario?.id ?? null;
   useEffect(() => {
-    if (!token) return;
-    apiFetch('/usuarios/yo', { token })
-      .then((r) => setSesion((actual) => (actual?.token === token ? { ...actual, usuario: r.usuario } : actual)))
+    if (!sesionId) return;
+    apiFetch('/usuarios/yo')
+      .then((r) => setSesion((actual) => (actual?.usuario?.id === sesionId ? { ...actual, usuario: r.usuario } : actual)))
       .catch((e) => {
         if (e.codigo === 'mfa_obligatorio') cerrarSesion('Por seguridad, el administrador debe activar la verificación en dos pasos. Inicia sesión para activarla.');
         else if (e.status === 401 || e.status === 403) cerrarSesion('Tu sesión terminó. Vuelve a iniciar sesión.');
       });
-  }, [token, cerrarSesion]);
+  }, [sesionId, cerrarSesion]);
 
   const rolActual = user?.rol;
 
   // Tatuadores que puede elegir el cliente
   useEffect(() => {
-    if (!token || rolActual !== 'cliente') return;
+    if (!sesionId || rolActual !== 'cliente') return;
     let vigente = true;
-    apiFetch('/tatuadores/', { token })
+    apiFetch('/tatuadores/')
       .then((r) => {
         if (!vigente) return;
         setTatuadores(r.tatuadores.map((t) => ({
@@ -170,13 +173,13 @@ export default function App() {
       })
       .catch(() => { if (vigente) setTatuadores([]); });
     return () => { vigente = false; };
-  }, [token, rolActual]);
+  }, [sesionId, rolActual]);
 
   // Citas de la sesión (el administrador no tiene)
   useEffect(() => {
-    if (!token || rolActual === 'admin') return;
+    if (!sesionId || rolActual === 'admin') return;
     let vigente = true;
-    apiFetch('/citas/', { token })
+    apiFetch('/citas/')
       .then((r) => { if (vigente) setAppointments(r.citas); })
       .catch((e) => {
         if (!vigente) return;
@@ -185,14 +188,14 @@ export default function App() {
       })
       .finally(() => { if (vigente) setCitasListas(true); });
     return () => { vigente = false; };
-  }, [token, rolActual, cerrarSesion]);
+  }, [sesionId, rolActual, cerrarSesion]);
 
   // Agenda del tatuador elegido para la fecha elegida (para tachar los horarios ocupados)
   useEffect(() => {
-    if (!token || rolActual !== 'cliente' || !claveAgenda) return;
+    if (!sesionId || rolActual !== 'cliente' || !claveAgenda) return;
     const [tatuadorId, fecha] = claveAgenda.split('|');
     let vigente = true;
-    apiFetch(`/citas/tatuador/${tatuadorId}/agenda?fecha=${fecha}`, { token })
+    apiFetch(`/citas/tatuador/${tatuadorId}/agenda?fecha=${fecha}`)
       .then((r) => {
         if (!vigente) return;
         setOcupados({
@@ -203,7 +206,7 @@ export default function App() {
       // Si no se pudo leer la agenda, se deja elegir: la API rechaza el horario si está ocupado.
       .catch(() => { if (vigente) setOcupados({ clave: claveAgenda, lista: [] }); });
     return () => { vigente = false; };
-  }, [token, rolActual, claveAgenda, versionAgenda]);
+  }, [sesionId, rolActual, claveAgenda, versionAgenda]);
 
   const reemplazarCita = (cita) => setAppointments((prev) => prev.map((c) => (c.id === cita.id ? cita : c)));
 
@@ -287,7 +290,6 @@ export default function App() {
       const imagen = await imagenParaGuardar(generatedImage || uploadedPreview);
       const r = await apiFetch('/citas/agendar', {
         method: 'POST',
-        token,
         body: {
           tatuador_id: artistaActual.id,
           fecha_cita: `${fecha} ${hora}`,
@@ -321,7 +323,7 @@ export default function App() {
   // Acciones sobre una cita existente. Devuelven true si la API aceptó el cambio.
   const accionCita = async (ruta, body, mensaje) => {
     try {
-      const r = await apiFetch(ruta, { method: 'PATCH', token, body });
+      const r = await apiFetch(ruta, { method: 'PATCH', body });
       reemplazarCita(r.cita);
       notify(mensaje(r.cita));
       return true;
@@ -345,7 +347,7 @@ export default function App() {
   // Comprobante de la cita firmado por la API (Ed25519), para que el cliente lo guarde.
   const comprobanteDeCita = async (cita) => {
     try {
-      descargarComprobante(await apiFetch(`/citas/${cita.id}/comprobante`, { token }));
+      descargarComprobante(await apiFetch(`/citas/${cita.id}/comprobante`));
       notify('Comprobante descargado. Lleva la firma digital del estudio.');
     } catch (err) {
       notify(err.message);
@@ -455,7 +457,7 @@ export default function App() {
           )}
 
           {tabActual === 'admin-tatuadores' && (
-            <VistaAdminTatuadores token={token} onNotify={notify} onSesionVencida={cerrarSesion} />
+            <VistaAdminTatuadores onNotify={notify} onSesionVencida={cerrarSesion} />
           )}
 
           {tabActual === 'admin-comprobantes' && <VistaVerificarComprobante />}
@@ -465,7 +467,7 @@ export default function App() {
       {tabs.length > 1 && <TabBar tabs={tabs} activeTab={tabActual} onNavigate={navigate} />}
 
       {viendoSeguridad && (
-        <SeguridadModal usuario={user} token={token} onHide={() => setViendoSeguridad(false)} onSesion={actualizarSesion} />
+        <SeguridadModal usuario={user} onHide={() => setViendoSeguridad(false)} onSesion={actualizarSesion} />
       )}
 
       {toast}

@@ -5,7 +5,7 @@ import { formatFecha } from '../lib/format';
 
 // El administrador pasa las citas pendientes de un tatuador dado de baja a otros tatuadores activos.
 // La API rechaza al tatuador elegido si ya tiene una cita a esa hora.
-export default function ReasignarCitasModal({ tatuador, disponibles, token, onHide, onReasignada }) {
+export default function ReasignarCitasModal({ tatuador, disponibles, onHide, onReasignada }) {
   const [citas, setCitas] = useState(null);
   const [error, setError] = useState(null);
   const [elegidos, setElegidos] = useState({});
@@ -14,11 +14,11 @@ export default function ReasignarCitasModal({ tatuador, disponibles, token, onHi
 
   useEffect(() => {
     let vigente = true;
-    apiFetch(`/citas/tatuador/${tatuador.id}/pendientes`, { token })
+    apiFetch(`/citas/tatuador/${tatuador.id}/pendientes`)
       .then((r) => { if (vigente) setCitas(r.citas); })
       .catch((e) => { if (vigente) setError(e.message); });
     return () => { vigente = false; };
-  }, [tatuador.id, token]);
+  }, [tatuador.id]);
 
   const reasignar = async (cita) => {
     setEnviando(cita.id);
@@ -26,7 +26,6 @@ export default function ReasignarCitasModal({ tatuador, disponibles, token, onHi
     try {
       const r = await apiFetch(`/citas/${cita.id}/reasignar`, {
         method: 'PATCH',
-        token,
         body: { tatuador_id: elegidos[cita.id] },
       });
       setCitas((lista) => lista.filter((c) => c.id !== cita.id));

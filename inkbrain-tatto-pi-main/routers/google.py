@@ -18,14 +18,14 @@ from urllib.parse import urlencode
 
 import jwt
 import requests
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from database import get_db_connection
 from routers.usuarios import _entrar
 from services.firmas import sesiones
-from services.seguridad import contrasena_inutilizable, hash_token
+from services.seguridad import contrasena_inutilizable, hash_token, origen_permitido
 
 router = APIRouter(prefix="/auth/google", tags=["Inicio de sesión con Google"])
 
@@ -203,7 +203,7 @@ class PeticionCanje(BaseModel):
 
 
 @router.post("/canjear")
-def canjear(peticion: PeticionCanje):
+def canjear(peticion: PeticionCanje, respuesta_http: Response, _: None = Depends(origen_permitido)):
     """Cambia el código de un solo uso por la sesión (o por el paso del segundo factor, si lo tiene)."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -219,9 +219,9 @@ def canjear(peticion: PeticionCanje):
         usuario = cursor.fetchone()
         if not usuario:
             raise HTTPException(status_code=400, detail="El inicio de sesión con Google venció. Inténtalo de nuevo.")
-        respuesta = _entrar(cursor, usuario)
+        resultado = _entrar(cursor, usuario, respuesta_http)
         conn.commit()
-        return respuesta
+        return resultado
     finally:
         cursor.close()
         conn.close()

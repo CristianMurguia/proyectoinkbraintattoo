@@ -1,7 +1,18 @@
 // Cliente de la API y manejo de la sesión guardada en el navegador.
 import { API_URL as API_URL_POR_DEFECTO } from '../data/opciones';
 
+// URL directa de la API: solo para navegar a ella (inicio de sesión con Google).
 export const API_URL = (import.meta.env.VITE_API_URL || API_URL_POR_DEFECTO).replace(/\/$/, '');
+// Las peticiones van a /api en el mismo dominio del frontend (Render y Vite la reenvían a la API).
+// Así la cookie de sesión puede ser SameSite=Strict y el navegador la envía sola.
+const BASE_API = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '');
+const COOKIE_CSRF = 'inkbrain_csrf';
+const METODOS_SEGUROS = ['GET', 'HEAD', 'OPTIONS'];
+
+export function leerCookie(nombre) {
+  const par = document.cookie.split('; ').find((c) => c.startsWith(`${nombre}=`));
+  return par ? decodeURIComponent(par.slice(nombre.length + 1)) : null;
+}
 
 const CLAVE_SESION = 'inkbrain.sesion';
 
@@ -23,14 +34,19 @@ function mensajeDeError(datos, status) {
   return status >= 500 ? 'El servidor tuvo un problema. Inténtalo de nuevo.' : 'No se pudo completar la solicitud.';
 }
 
+// La sesión viaja sola en la cookie HttpOnly. En las peticiones que cambian datos se agrega el token
+// CSRF (cabecera X-CSRF-Token). `token` solo se usa para los desafíos de la verificación en dos pasos.
 export async function apiFetch(ruta, { method = 'GET', body, token } = {}) {
+  const csrf = METODOS_SEGUROS.includes(method) ? null : leerCookie(COOKIE_CSRF);
   let respuesta;
   try {
-    respuesta = await fetch(`${API_URL}${ruta}`, {
+    respuesta = await fetch(`${BASE_API}${ruta}`, {
       method,
+      credentials: 'same-origin',
       headers: {
         ...(body ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -45,14 +61,15 @@ export async function apiFetch(ruta, { method = 'GET', body, token } = {}) {
 export function leerSesion() {
   try {
     const sesion = JSON.parse(localStorage.getItem(CLAVE_SESION));
-    return sesion?.token && sesion?.usuario ? sesion : null;
+    return sesion?.usuario?.id ? { usuario: sesion.usuario } : null;
   } catch {
     return null;
   }
 }
 
 export function guardarSesion(sesion) {
-  localStorage.setItem(CLAVE_SESION, JSON.stringify({ token: sesion.token, usuario: sesion.usuario }));
+  // Solo los datos visibles del usuario (nombre, rol): el token de sesión nunca se guarda aquí
+  localStorage.setItem(CLAVE_SESION, JSON.stringify({ usuario: sesion.usuario }));
 }
 
 export function borrarSesion() {
