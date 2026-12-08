@@ -267,6 +267,19 @@ describe('acceso: solo se entra con correo confirmado', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Inicia sesión' })).toBeInTheDocument();
   });
 
+  it('tras demasiados intentos, muestra cuánto esperar y no entra', async () => {
+    simularApi({
+      'POST /usuarios/login': [429, { detail: { codigo: 'demasiados_intentos', mensaje: 'Demasiados intentos. Espera 15 minutos e inténtalo de nuevo.' } }],
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('Correo electrónico'), { target: { value: 'ana@gmail.com' } });
+    fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'clave1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+    expect(await screen.findByText('Demasiados intentos. Espera 15 minutos e inténtalo de nuevo.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Inicia sesión' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Revisa tu correo' })).not.toBeInTheDocument();
+  });
+
   it('inicia sesión con correo confirmado y entra según su rol', async () => {
     const login = vi.fn(() => [200, { token: 't', usuario: USUARIOS.tatuador }]);
     simularApi({ 'POST /usuarios/login': login, 'GET /usuarios/yo': [200, { usuario: USUARIOS.tatuador }] });
